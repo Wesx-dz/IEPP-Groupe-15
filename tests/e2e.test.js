@@ -47,6 +47,10 @@ function client() {
       if (data.csrfToken) csrf = data.csrfToken;
       return { status: r.status, data, headers: r.headers };
     },
+    async raw(p) {
+      const r = await fetch(BASE + p, { headers: cookie ? { Cookie: cookie } : {} });
+      return { status: r.status, headers: r.headers, text: await r.text() };
+    },
     async login(identifiant, password) {
       const r = await this.call('POST', '/api/auth/login', { identifiant, password });
       assert.strictEqual(r.status, 200, 'login ' + identifiant + ' : ' + JSON.stringify(r.data));
@@ -76,6 +80,16 @@ const ROSTER = [
   ['allali.riad', 'Employe@2026', 'ALLALI RIAD', 'employe', 'AllaliNouveau2026!'],
 ];
 
+const PDF_DOC = { name: 'decision-conge.pdf', type: 'application/pdf',
+  dataBase64: Buffer.from('%PDF-1.4\n% document de traitement IEPP Groupe 15\n%%EOF').toString('base64') };
+const PNG_DOC = { name: 'attestation.png', type: 'image/png',
+  dataBase64: Buffer.concat([Buffer.from([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A]),
+    Buffer.from('png-test')]).toString('base64') };
+const BAD_DOC = { name: 'document.pdf', type: 'application/pdf',
+  dataBase64: Buffer.from('ceci nest pas un pdf').toString('base64') };
+const BIG_DOC = { name: 'gros.pdf', type: 'application/pdf',
+  dataBase64: Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(2*1024*1024, 65)]).toString('base64') };
+
 (async () => {
   const health = await startServer();
   ok('health ok + production + admin configuré', health.ok && health.mode === 'production' && health.adminConfigured);
@@ -96,7 +110,14 @@ const ROSTER = [
     && !home.includes('Adresse e-mail'));
   ok('écran de changement forcé du mot de passe initial présent',
     home.includes('id="change-password-view"') && home.includes('12 caractères minimum'));
+  const css = await (await fetch(BASE + '/css/styles.css')).text();
+  ok('règle [hidden] prioritaire (une seule vue à la fois, pas de pages empilées)',
+    /\[hidden\]\{display:none!important\}/.test(css));
+  ok('aucune mention interdite dans l’interface',
+    !/Alg.rie Poste/.test(home) && !/Alg.rie Poste/.test(css));
   const appJs = await (await fetch(BASE + '/js/app.js')).text();
+  ok('bouton Traiter + upload document dans le front',
+    appJs.includes('Traiter') && appJs.includes('upload-input') && !/Alg.rie Poste/.test(appJs));
   ok('aucun sélecteur/liste de comptes dans le front',
     !/role.?switch|switchRole|choisir un compte|demoLogin/i.test(appJs));
   ok('mauvais mot de passe rejeté',
@@ -251,17 +272,42 @@ const ROSTER = [
   ok('refus RH sans motif rejeté',
     (await bourahla.call('POST', `/api/leave-requests/${leaveId}/decision`, { decision: 'refuse' })).status === 400);
 
-  const approved = await bourahla.call('POST', `/api/leave-requests/${leaveId}/decision`, { decision: 'approve' });
-  ok('validation par le service RH (BOURAHLA)', approved.status === 200 && approved.data.request.status === 'validee');
+  ok('Traiter sans document rejeté (RH)',
+    (await bourahla.call('POST', `/api/leave-requests/${leaveId}/decision`, { decision: 'approve' })).status === 400);
+  ok('document au mauvais format rejeté (magic bytes)',
+    (await bourahla.call('POST', `/api/leave-requests/${leaveId}/decision`,
+      { decision: 'approve', document: BAD_DOC })).status === 400);
+  ok('document trop volumineux rejeté (> 2 Mo)',
+    (await bourahla.call('POST', `/api/leave-requests/${leaveId}/decision`,
+      { decision: 'approve', document: BIG_DOC })).status === 400);
+  const approved = await bourahla.call('POST', `/api/leave-requests/${leaveId}/decision`,
+    { decision: 'approve', document: PDF_DOC });
+  ok('Traiter avec document : congé validé par le service RH (BOURAHLA)',
+    approved.status === 200 && approved.data.request.status === 'validee'
+    && approved.data.request.treated_document_name === 'decision-conge.pdf'
+    && approved.data.request.treated_document_type === 'application/pdf'
+    && !('treated_document_data' in approved.data.request));
+  const ownerDl = await tahi.raw(`/api/leave-requests/${leaveId}/document`);
+  ok('employé concerné télécharge le document remis',
+    ownerDl.status === 200 && ownerDl.text.startsWith('%PDF-')
+    && /attachment/.test(ownerDl.headers.get('content-disposition') || ''));
+  ok('autre employé : téléchargement interdit (403)',
+    (await allali.raw(`/api/leave-requests/${leaveId}/document`)).status === 403);
+  ok('RH et administrateur peuvent télécharger le document',
+    (await mahsah.raw(`/api/leave-requests/${leaveId}/document`)).status === 200
+    && (await prof.raw(`/api/leave-requests/${leaveId}/document`)).status === 200);
+  ok('employé notifié avec le nom du document',
+    (await tahi.call('GET', '/api/notifications')).data.notifications
+      .some(n => n.message.includes('decision-conge.pdf')));
   ok('solde 2027 TAHI déduit exactement une fois (3+2=5 pris)',
     (await balance2027('G15-001')).used === 5);
   ok('double décision rejetée (autre RH)',
-    (await mahsah.call('POST', `/api/leave-requests/${leaveId}/decision`, { decision: 'approve' })).status === 409);
+    (await mahsah.call('POST', `/api/leave-requests/${leaveId}/decision`, { decision: 'approve', document: PDF_DOC })).status === 409);
   ok('solde inchangé après double décision', (await balance2027('G15-001')).used === 5);
 
   /* L'autre RH peut aussi décider : demande pré-créée de GUERNINE. */
   const guernineDecision = await mahsah.call('POST',
-    `/api/leave-requests/${byRef('CG-2027-0002').id}/decision`, { decision: 'approve' });
+    `/api/leave-requests/${byRef('CG-2027-0002').id}/decision`, { decision: 'approve', document: PDF_DOC });
   ok('validation par l’autre RH (MAHSAH) de la demande pré-créée',
     guernineDecision.status === 200 && guernineDecision.data.request.status === 'validee'
     && (await balance2027('G15-003')).used === 3);
@@ -284,7 +330,7 @@ const ROSTER = [
   ok('RH ne décide pas sur sa propre demande',
     (await bourahla.call('POST', `/api/leave-requests/${rhLeave.data.request.id}/decision`, { decision: 'approve' })).status === 403);
   ok('l’autre RH valide la demande du RH',
-    (await mahsah.call('POST', `/api/leave-requests/${rhLeave.data.request.id}/decision`, { decision: 'approve' })).data.request.status === 'validee');
+    (await mahsah.call('POST', `/api/leave-requests/${rhLeave.data.request.id}/decision`, { decision: 'approve', document: PDF_DOC })).data.request.status === 'validee');
 
   /* --- Demandes administratives --- */
   const doc = await rabahallah.call('POST', '/api/admin-requests', { documentTypeId: docType.id, motif: 'Demande' });
@@ -292,13 +338,22 @@ const ROSTER = [
   const docId = doc.data.request.id;
   ok('employé ne traite pas sa demande',
     (await rabahallah.call('POST', `/api/admin-requests/${docId}/process`, { status: 'traitee' })).status === 403);
-  ok('RH passe en cours puis traitée',
-    (await mahsah.call('POST', `/api/admin-requests/${docId}/process`, { status: 'en_cours' })).data.request.status === 'en_cours'
-    && (await bourahla.call('POST', `/api/admin-requests/${docId}/process`, { status: 'traitee' })).data.request.status === 'traitee');
+  ok('RH passe en cours (sans document)',
+    (await mahsah.call('POST', `/api/admin-requests/${docId}/process`, { status: 'en_cours' })).data.request.status === 'en_cours');
+  ok('demande administrative : Traiter sans document rejeté',
+    (await bourahla.call('POST', `/api/admin-requests/${docId}/process`, { status: 'traitee' })).status === 400);
+  const docDone2 = await bourahla.call('POST', `/api/admin-requests/${docId}/process`,
+    { status: 'traitee', document: PNG_DOC });
+  ok('demande administrative traitée avec document PNG joint',
+    docDone2.status === 200 && docDone2.data.request.status === 'traitee'
+    && docDone2.data.request.treated_document_name === 'attestation.png');
+  ok('employé télécharge le document administratif, autre employé interdit',
+    (await rabahallah.raw(`/api/admin-requests/${docId}/document`)).status === 200
+    && (await tahi.raw(`/api/admin-requests/${docId}/document`)).status === 403);
   ok('transition invalide rejetée',
     (await bourahla.call('POST', `/api/admin-requests/${docId}/process`, { status: 'en_cours' })).status === 409);
   ok('RH termine la demande pré-créée en cours',
-    (await mahsah.call('POST', `/api/admin-requests/${docByRef('DA-2027-0001').id}/process`, { status: 'traitee' })).data.request.status === 'traitee');
+    (await mahsah.call('POST', `/api/admin-requests/${docByRef('DA-2027-0001').id}/process`, { status: 'traitee', document: PDF_DOC })).data.request.status === 'traitee');
 
   /* --- Responsable ajouté plus tard : circuit en deux étapes --- */
   const respEmp = (await prof.call('POST', '/api/employees',
@@ -325,7 +380,7 @@ const ROSTER = [
   ok('validation responsable → en attente RH',
     (await responsable.call('POST', `/api/leave-requests/${twoStep.data.request.id}/decision`, { decision: 'approve' })).data.request.status === 'en_attente_rh');
   ok('validation finale RH après responsable',
-    (await mahsah.call('POST', `/api/leave-requests/${twoStep.data.request.id}/decision`, { decision: 'approve' })).data.request.status === 'validee');
+    (await mahsah.call('POST', `/api/leave-requests/${twoStep.data.request.id}/decision`, { decision: 'approve', document: PDF_DOC })).data.request.status === 'validee');
 
   /* --- Persistance et idempotence du seed après redémarrage --- */
   await stopServer();
@@ -357,6 +412,36 @@ const ROSTER = [
   ok('surcharge env : effectif complet toujours créé (7 comptes)',
     (await profOverride.call('GET', '/api/users')).data.users.length === 7);
   await stopServer();
+
+  /* --- Migration sur base existante (ancien schéma, données conservées) --- */
+  const { DatabaseSync } = require('node:sqlite');
+  const oldDb = path.join(tmp, 'ancien-schema.sqlite');
+  const raw = new DatabaseSync(oldDb);
+  raw.exec(`CREATE TABLE structures(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+    CREATE TABLE leave_requests(id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE,
+      employee_id INTEGER NOT NULL, type_id INTEGER NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+      working_days REAL NOT NULL, motif TEXT NOT NULL, status TEXT NOT NULL, refusal_motif TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE admin_requests(id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE,
+      employee_id INTEGER NOT NULL, document_type_id INTEGER NOT NULL, motif TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL, refusal_motif TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO settings VALUES('initial_roster_seeded','1');
+    INSERT INTO structures(name,description,created_at) VALUES('Structure existante','à conserver','2026-12-31T00:00:00.000Z');`);
+  raw.close();
+  await startServer({ port: 3109, db: oldDb });
+  await stopServer();
+  const migrated = new DatabaseSync(oldDb, { readOnly: true });
+  const leaveCols = migrated.prepare('PRAGMA table_info(leave_requests)').all().map(c => c.name);
+  const adminCols = migrated.prepare('PRAGMA table_info(admin_requests)').all().map(c => c.name);
+  const sentinel = migrated.prepare('SELECT name FROM structures').get();
+  migrated.close();
+  ok('migration : colonnes document ajoutées aux deux tables existantes',
+    ['treated_document_name','treated_document_type','treated_document_size','treated_document_data']
+      .every(c => leaveCols.includes(c) && adminCols.includes(c)));
+  ok('migration : données existantes conservées (aucun effacement)',
+    sentinel && sentinel.name === 'Structure existante');
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`\n${passed} tests réussis.`);

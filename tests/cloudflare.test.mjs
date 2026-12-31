@@ -32,6 +32,12 @@ if (Object.keys(INITIAL).length !== 6) {
   process.exit(2);
 }
 const ADMIN_PW = 'MotDePasseProf2026!';
+const PDF_DOC = { name: 'decision-conge.pdf', type: 'application/pdf',
+  dataBase64: Buffer.from('%PDF-1.4\n% document de traitement IEPP Groupe 15\n%%EOF').toString('base64') };
+const BAD_DOC = { name: 'document.pdf', type: 'application/pdf',
+  dataBase64: Buffer.from('ceci nest pas un pdf').toString('base64') };
+const BIG_DOC = { name: 'gros.pdf', type: 'application/pdf',
+  dataBase64: Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(2*1024*1024, 65)]).toString('base64') };
 let passed = 0;
 const check = (name, cond) => { assert.ok(cond, name); passed++; console.log('ok -', name); };
 
@@ -43,9 +49,10 @@ async function call(method, path, { body, cookie, csrf } = {}) {
   if (csrf) headers['x-csrf-token'] = csrf;
   const res = await worker.fetch(new Request(base + path, {
     method, headers, body: body ? JSON.stringify(body) : undefined }), env);
-  const data = await res.json().catch(() => ({}));
+  const rawText = await res.text();
+  const data = (() => { try { return JSON.parse(rawText); } catch { return {}; } })();
   const setCookie = res.headers.get('set-cookie') || '';
-  return { status: res.status, data, setCookie,
+  return { status: res.status, data, setCookie, text: rawText, headers: res.headers,
            cookie: setCookie.split(';')[0] || cookie };
 }
 async function login(identifiant, password) {
@@ -132,13 +139,33 @@ r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
 check('employé ne peut pas valider (403)', r.status === 403);
 r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
   { ...rh, body: { decision: 'approve' } });
-check('validation RH', r.status === 200 && r.data.request.status === 'validee');
+check('Traiter sans document rejeté (RH)', r.status === 400);
+r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
+  { ...rh, body: { decision: 'approve', document: BAD_DOC } });
+check('document au mauvais format rejeté (magic bytes)', r.status === 400);
+r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
+  { ...rh, body: { decision: 'approve', document: BIG_DOC } });
+check('document trop volumineux rejeté (> 2 Mo)', r.status === 400);
+r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
+  { ...rh, body: { decision: 'approve', document: PDF_DOC } });
+check('Traiter avec document : validation RH + document joint',
+  r.status === 200 && r.data.request.status === 'validee'
+  && r.data.request.treated_document_name === 'decision-conge.pdf'
+  && !('treated_document_data' in r.data.request));
+r = await call('GET', `/api/leave-requests/${leaveId}/document`, allali);
+check('employé concerné télécharge le document remis',
+  r.status === 200 && r.text.startsWith('%PDF-')
+  && /attachment/.test(r.headers.get('content-disposition') || ''));
+r = await call('GET', `/api/leave-requests/${leaveId}/document`, sessions['tahi.aimen']);
+check('autre employé : téléchargement interdit (403)', r.status === 403);
+r = await call('GET', `/api/leave-requests/${leaveId}/document`, prof);
+check('administrateur peut télécharger le document', r.status === 200);
 boot = await call('GET', '/api/bootstrap', allali);
 check('solde déduit exactement une fois',
   boot.data.myBalance.used === before.used + days
   && boot.data.myBalance.remaining === before.remaining - days);
 r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
-  { ...sessions['mahsah.faiz'], body: { decision: 'approve' } });
+  { ...sessions['mahsah.faiz'], body: { decision: 'approve', document: PDF_DOC } });
 check('double décision rejetée (409)', r.status === 409);
 boot = await call('GET', '/api/bootstrap', allali);
 check('solde inchangé après double décision',
@@ -164,7 +191,16 @@ check('demande administrative créée', r.status === 201 && r.data.request.statu
 const docId = r.data.request.id;
 r = await call('POST', `/api/admin-requests/${docId}/process`,
   { ...sessions['mahsah.faiz'], body: { status: 'traitee' } });
-check('demande administrative traitée par RH', r.status === 200 && r.data.request.status === 'traitee');
+check('demande administrative : Traiter sans document rejeté', r.status === 400);
+r = await call('POST', `/api/admin-requests/${docId}/process`,
+  { ...sessions['mahsah.faiz'], body: { status: 'traitee', document: PDF_DOC } });
+check('demande administrative traitée par RH avec document',
+  r.status === 200 && r.data.request.status === 'traitee'
+  && r.data.request.treated_document_name === 'decision-conge.pdf');
+r = await call('GET', `/api/admin-requests/${docId}/document`, guernine);
+check('employé télécharge le document administratif', r.status === 200 && r.text.startsWith('%PDF-'));
+r = await call('GET', `/api/admin-requests/${docId}/document`, allali);
+check('autre employé : document administratif interdit (403)', r.status === 403);
 
 /* CSRF + logout */
 r = await call('POST', '/api/admin-requests', { cookie: guernine.cookie, body: { documentTypeId: 1 } });
@@ -181,5 +217,40 @@ const health2 = await res2.json();
 check('sans secret : adminConfigured false, aucun compte',
   health2.adminConfigured === false
   && env2.DB._sqlite.prepare('SELECT COUNT(*) c FROM users').get().c === 0);
+
+/* CSS : règle [hidden] prioritaire + aucun texte interdit */
+import { readFileSync } from 'node:fs';
+const css = readFileSync(new URL('../css/styles.css', import.meta.url), 'utf8');
+const homeHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const appJs = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+check('règle [hidden] prioritaire (pas de pages empilées)',
+  /\[hidden\]\{display:none!important\}/.test(css));
+check('aucune mention interdite dans les fichiers livrés',
+  ![css, homeHtml, appJs].some(t => /Alg.rie Poste/.test(t)));
+check('bouton Traiter + upload document dans le front',
+  appJs.includes('Traiter') && appJs.includes('upload-input'));
+
+/* migration sur D1 existante (ancien schéma, données conservées) */
+const env3 = { DB: fakeD1(), ADMIN_IDENTIFIANT: 'prof', ADMIN_PASSWORD: ADMIN_PW };
+env3.DB._sqlite.exec(`CREATE TABLE structures(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+  CREATE TABLE leave_requests(id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE,
+    employee_id INTEGER NOT NULL, type_id INTEGER NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+    working_days REAL NOT NULL, motif TEXT NOT NULL, status TEXT NOT NULL, refusal_motif TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE admin_requests(id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE,
+    employee_id INTEGER NOT NULL, document_type_id INTEGER NOT NULL, motif TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL, refusal_motif TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  INSERT INTO settings VALUES('initial_roster_seeded','1');
+  INSERT INTO structures(name,description,created_at) VALUES('Structure existante','à conserver','2026-12-31T00:00:00.000Z');`);
+await worker.fetch(new Request(base + '/api/health'), env3);
+const leaveCols = env3.DB._sqlite.prepare('PRAGMA table_info(leave_requests)').all().map(c => c.name);
+const adminCols = env3.DB._sqlite.prepare('PRAGMA table_info(admin_requests)').all().map(c => c.name);
+check('migration D1 : colonnes document ajoutées aux deux tables',
+  ['treated_document_name','treated_document_type','treated_document_size','treated_document_data']
+    .every(c => leaveCols.includes(c) && adminCols.includes(c)));
+check('migration D1 : données existantes conservées',
+  env3.DB._sqlite.prepare('SELECT name FROM structures').get().name === 'Structure existante');
 
 console.log(`\n${passed} checks passed (cloudflare worker + D1 mock).`);

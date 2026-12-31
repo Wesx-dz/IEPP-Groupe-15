@@ -137,3 +137,12 @@ changer immédiatement.
   (effectif initial + demandes pré-créées), une seule fois.
 - Pour de vraies données sensibles du personnel, l’approbation de l’IEPP et
   un hébergement privé restent nécessaires (voir `docs/SECURITY.md`).
+
+## Mise à jour d'un déploiement existant
+
+Remplace dans GitHub les fichiers modifiés (au minimum `index.html`,
+`css/styles.css`, `js/app.js`, `worker/index.js`), puis commit : Cloudflare
+redéploie automatiquement. La base D1 existante est conservée telle quelle :
+les nouvelles colonnes (document de traitement) sont ajoutées automatiquement
+au premier accès, sans effacer ni réinjecter les comptes et demandes existants.
+Ne touche pas à `wrangler.jsonc` (ton `database_id` y est déjà).

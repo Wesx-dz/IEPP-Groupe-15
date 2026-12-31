@@ -3,33 +3,30 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gestion du Personnel — IEPP Groupe 15(Algérie Poste)</title>
-<meta name="description" content="Application de gestion du personnel — IEPP, Groupe 15 (Algérie Poste)">
+<title>Gestion du Personnel — IEPP Groupe 15 (Algérie Poste)</title>
+<meta name="description" content="Application de gestion du personnel — IEPP, Groupe 15 · Algérie Poste">
 <link rel="stylesheet" href="/css/styles.css">
 </head>
 <body>
-<div class="production-banner" role="note">Gestion du Personnel — IEPP Groupe 15 (Algérie Poste)</div>
 
 <section id="login-view" class="login-wrap" hidden>
-  <div class="login-orbs" aria-hidden="true"><span class="orb orb-1"></span><span class="orb orb-2"></span><span class="orb orb-3"></span><span class="orb orb-4"></span></div>
   <div class="login-shell">
-    <div class="login-hero" aria-hidden="true">
-      <div class="brand-mark"><span></span></div>
-      <p class="hero-eyebrow">IEPP · Groupe 15 (Algérie Poste) </p>
+    <div class="login-hero">
+      <div class="brand-mark" aria-hidden="true"><span></span></div>
+      <p class="hero-eyebrow">IEPP · Groupe 15 (Algérie Poste)</p>
       <h2>Gestion du Personnel</h2>
       <p class="hero-ar" lang="ar" dir="rtl">تسيير الموظفين</p>
       <ul class="hero-features">
         <li>Dossiers du personnel centralisés</li>
         <li>Congés : solde contrôlé, validation par le service RH</li>
-        <li>Demandes administratives suivies en temps réel</li>
+        <li>Documents remis à l’employé après traitement</li>
         <li>Notifications et journal d’audit</li>
       </ul>
       <p class="hero-foot">Application de gestion du personnel — IEPP (Algérie Poste)</p>
     </div>
     <div class="login-card">
-      <h1>Gestion du Personnel — IEPP Groupe 15</h1>
-      <p class="subtitle">Application de gestion du personnel — IEPP, Groupe 15 (Algérie Poste)</p>
-      <p class="muted small">Version de production</p>
+      <h1>Connexion</h1>
+      <p class="subtitle">Gestion du Personnel — IEPP Groupe 15 (Algérie Poste)</p>
       <p class="muted">Entrez votre identifiant et votre mot de passe pour continuer.</p>
       <form id="login-form" novalidate>
         <label for="login-identifiant">Identifiant</label>
@@ -44,14 +41,13 @@
         <p class="error" id="login-error" role="alert"></p>
         <button class="btn primary big" type="submit" id="login-submit">Se connecter</button>
       </form>
-      <p class="muted small">Accès réservé aux comptes créés par l’administrateur.</p>
+      <p class="muted small">Accès réservé aux comptes créés par l’administrateur. Version de production.</p>
     </div>
   </div>
 </section>
 
-<section id="change-password-view" class="login-wrap" hidden>
-  <div class="login-orbs" aria-hidden="true"><span class="orb orb-1"></span><span class="orb orb-2"></span><span class="orb orb-3"></span></div>
-  <div class="login-shell" style="grid-template-columns:1fr;width:min(560px,100%)">
+<section id="change-password-view" class="login-wrap login-wrap-single" hidden>
+  <div class="login-shell login-shell-single">
     <div class="login-card">
       <h1>Changez votre mot de passe</h1>
       <p class="subtitle">Gestion du Personnel — IEPP Groupe 15 (Algérie Poste)</p>
@@ -75,27 +71,42 @@
 
 <div id="app-view" class="shell" hidden>
   <aside class="sidebar">
-    <div class="brand"><div class="brand-mark small" aria-hidden="true"><span></span></div>
-      <div><strong>Gestion du Personnel — IEPP Groupe 15</strong><small>IEPP, Groupe 15 (Algérie Poste)</small></div></div>
+    <div class="brand">
+      <div class="brand-mark small" aria-hidden="true"><span></span></div>
+      <div><strong>Gestion du Personnel</strong><small>IEPP · Groupe 15 (Algérie Poste)</small></div>
+    </div>
     <nav id="main-nav" aria-label="Navigation principale"></nav>
     <div class="side-user">
-      <div class="side-user-head"><div class="avatar avatar-small" id="side-avatar" aria-hidden="true">?</div>
-      <div><strong id="side-name"></strong><small id="side-role"></small></div></div>
-      <button class="btn ghost" id="logout-btn">Se déconnecter</button>
+      <div class="side-user-head">
+        <div class="avatar avatar-small" id="side-avatar" aria-hidden="true">?</div>
+        <div class="side-user-meta"><strong id="side-name"></strong><small id="side-role"></small></div>
+      </div>
+      <button class="btn sidebar-logout" id="logout-btn">Se déconnecter</button>
     </div>
   </aside>
-  <main class="main">
+  <div class="main-column">
     <header class="topbar">
-      <div>
-        <p class="topbar-eyebrow">IEPP · Groupe 15 (Algérie Poste)</p>
+      <div class="topbar-title">
+        <p class="topbar-eyebrow">IEPP · Groupe 15</p>
         <h2 id="view-title">Tableau de bord</h2>
       </div>
-      <button class="btn ghost" id="notif-btn" aria-label="Notifications">Notifications <span class="badge" id="notif-badge" hidden></span></button>
+      <div class="topbar-actions">
+        <label class="topbar-search">
+          <span class="search-ico" aria-hidden="true">⌕</span>
+          <input type="search" id="global-search" placeholder="Rechercher…" aria-label="Rechercher dans la page">
+        </label>
+        <button class="icon-btn" id="notif-btn" aria-label="Notifications">
+          <span aria-hidden="true">♪</span><span class="badge" id="notif-badge" hidden></span>
+        </button>
+        <div class="avatar avatar-small topbar-avatar" id="topbar-avatar" aria-hidden="true">?</div>
+      </div>
     </header>
-    <p class="error" id="app-error" role="alert"></p>
-    <p class="success" id="app-success" role="status"></p>
-    <section id="view-content"></section>
-  </main>
+    <main class="main">
+      <p class="error" id="app-error" role="alert"></p>
+      <p class="success" id="app-success" role="status"></p>
+      <section id="view-content"></section>
+    </main>
+  </div>
 </div>
 
 <div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">

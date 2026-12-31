@@ -58,6 +58,13 @@ Les droits sont appliqués **côté serveur** sur chaque requête, pas seulement
   il valide en première étape avant le service RH.
 - Le solde n’est diminué qu’**après la validation du service RH**, exactement une fois
   (transaction + rejet des doubles décisions).
+- **Traitement par le service RH** : pour terminer une demande de congé ou une
+  demande administrative, le RH joint le document remis à l’employé
+  (PDF, JPG ou PNG, 2 Mo maximum, format vérifié côté serveur) puis clique
+  sur **Traiter**. Sans document, le traitement est refusé. Le document est
+  stocké en base, lié à la demande ; l’employé concerné, le service RH et
+  l’administrateur peuvent le télécharger (les autres employés : accès refusé).
+  Le refus d’une demande reste motivé, sans document obligatoire.
 - Tout refus exige un motif, visible par l’employé.
 - Demandes administratives : en attente → en cours → traitée, ou refusée avec motif.
 - Chaque décision et modification sensible est journalisée (auteur, date, détails).

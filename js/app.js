@@ -12,6 +12,86 @@ const ADMIN_STATUS = { en_attente:['En attente','warn'], en_cours:['En cours de 
   traitee:['Traitée','ok'], refusee:['Refusée','bad'], annulee:['Annulée',''] };
 const pill = (map,s) => { const [label,cls]=map[s]||[s,'']; return `<span class="pill ${cls}">${esc(label)}</span>`; };
 const fmtDate = (d) => d ? new Date(d.length<=10?d+'T00:00:00':d).toLocaleDateString('fr-DZ') : '—';
+const initials = (name) => (name||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?';
+const fmtSize = (n) => !n ? '' : n<1024 ? n+' o' : n<1048576 ? Math.round(n/1024)+' Ko' : (n/1048576).toFixed(1).replace('.',',')+' Mo';
+/* Document remis par le service RH : nom + téléchargement autorisé. */
+const docCell = (kind, r) => r.treated_document_name
+  ? `<div class="doc-cell"><span class="doc-name">${esc(r.treated_document_name)}</span>
+     <span class="doc-meta">${esc(fmtSize(r.treated_document_size))}</span>
+     <button class="btn small" data-download="${kind}:${r.id}:${esc(r.treated_document_name)}">Télécharger</button></div>`
+  : '<span class="muted">—</span>';
+async function downloadDocument(kind, id, name){
+  const res = await fetch(`/api/${kind}-requests/${id}/document`);
+  if(!res.ok){ const d = await res.json().catch(()=>({})); throw new Error(d.error||'Téléchargement impossible.'); }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a'); a.href=url; a.download=name||'document';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 4000);
+}
+function bindDownloads(root){
+  root.querySelectorAll('[data-download]').forEach(b=>b.onclick=async()=>{
+    const [kind,id,...rest] = b.dataset.download.split(':');
+    try{ await downloadDocument(kind, id, rest.join(':')); }
+    catch(e){ showError(e); }
+  });
+}
+/* Modale de traitement RH : joindre le document remis, puis « Traiter ». */
+function traiterModal({ title, summary, onSubmit }){
+  openModal(title, `<p class="muted">${summary}</p>
+    <form id="traiter-form">
+      <label>Document remis à l’employé (PDF, JPG ou PNG — 2 Mo maximum)</label>
+      <div class="upload-box" id="upload-box">
+        <div class="upload-ico" aria-hidden="true">⇪</div>
+        <p>Choisissez le document à remettre à l’employé.<br>Il pourra le télécharger depuis son compte.</p>
+        <button type="button" class="btn" id="upload-choose">Choisir un fichier</button>
+      </div>
+      <input type="file" id="upload-input" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" hidden>
+      <p class="error" id="form-error"></p>
+      <button class="btn teal big" id="traiter-submit" disabled>Traiter</button>
+    </form>`);
+  let chosen = null;
+  const box=$('#upload-box'), input=$('#upload-input'), submit=$('#traiter-submit');
+  const renderBox=()=>{
+    if(!chosen){ box.classList.remove('has-file');
+      box.innerHTML=`<div class="upload-ico" aria-hidden="true">⇪</div>
+        <p>Choisissez le document à remettre à l’employé.<br>Il pourra le télécharger depuis son compte.</p>
+        <button type="button" class="btn" id="upload-choose">Choisir un fichier</button>`;
+      $('#upload-choose').onclick=()=>input.click(); submit.disabled=true; return; }
+    const isPdf = chosen.type==='application/pdf';
+    box.classList.add('has-file');
+    box.innerHTML=`<div class="upload-file">
+      <div class="file-ico ${isPdf?'':'img'}" aria-hidden="true">${isPdf?'PDF':'IMG'}</div>
+      <div class="file-meta"><strong>${esc(chosen.name)}</strong><small>${esc(fmtSize(chosen.size))}</small></div>
+      <div class="upload-actions">
+        <button type="button" class="btn small" id="upload-replace">Remplacer</button>
+        <button type="button" class="btn small danger" id="upload-remove">Retirer</button>
+      </div></div>`;
+    $('#upload-replace').onclick=()=>input.click();
+    $('#upload-remove').onclick=()=>{ chosen=null; input.value=''; renderBox(); };
+    submit.disabled=false;
+  };
+  $('#upload-choose').onclick=()=>input.click();
+  input.onchange=()=>{
+    const file=input.files[0]; if(!file) return;
+    const fail=(m)=>{ $('#form-error').textContent=m; chosen=null; input.value=''; renderBox(); };
+    if(file.size>2*1024*1024) return fail('Document trop volumineux : 2 Mo maximum.');
+    if(!['application/pdf','image/jpeg','image/png'].includes(file.type)
+        && !/\.(pdf|jpe?g|png)$/i.test(file.name))
+      return fail('Format non accepté : joignez un document PDF, JPG ou PNG.');
+    const reader=new FileReader();
+    reader.onload=()=>{ chosen={ name:file.name, type:file.type, size:file.size,
+      dataBase64:String(reader.result).split(',')[1]||'' };
+      $('#form-error').textContent=''; renderBox(); };
+    reader.onerror=()=>fail('Lecture du fichier impossible, réessayez.');
+    reader.readAsDataURL(file);
+  };
+  $('#traiter-form').onsubmit=async(ev)=>{ ev.preventDefault();
+    if(!chosen){ $('#form-error').textContent='Joignez le document avant de cliquer sur Traiter.'; return; }
+    submit.disabled=true; submit.classList.add('loading'); submit.textContent='Traitement en cours…';
+    try{ await onSubmit(chosen); }
+    catch(e){ $('#form-error').textContent=e.message;
+      submit.disabled=false; submit.classList.remove('loading'); submit.textContent='Traiter'; } };
+}
 
 async function api(path, opts={}) {
   const res = await fetch(path, { method:opts.method||'GET',
@@ -53,32 +133,40 @@ async function loadBootstrap(){
   state.boot=b; state.user=b.user; state.csrf=b.csrfToken;
   $('#login-view').hidden=true; $('#change-password-view').hidden=true; $('#app-view').hidden=false;
   $('#side-name').textContent=b.user.displayName;
-  $('#side-avatar').textContent=(b.user.displayName||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?';
+  $('#side-avatar').textContent=initials(b.user.displayName);
+  $('#topbar-avatar').textContent=initials(b.user.displayName);
   $('#side-role').textContent=(ROLE_LABEL[b.user.role]||b.user.role)+' · '+(b.user.identifiant||b.user.email||'');
   const badge=$('#notif-badge');
   badge.hidden=!b.unreadNotifications; badge.textContent=b.unreadNotifications||'';
   if(b.unreadNotifications) restartAnim(badge,'pop');
   renderNav();
 }
-function navItems(){
-  const r=state.user.role; const items=[['dashboard','Tableau de bord']];
-  if(state.boot.myEmployee) items.push(['dossier','Mon dossier'],['conges','Mes congés'],['documents','Mes documents']);
-  if(r==='responsable') items.push(['validation','Congés à valider'],['personnel','Personnel de ma structure']);
-  if(r==='rh') items.push(['validation','Validations RH'],['personnel','Dossiers du personnel']);
-  if(r==='administrateur') items.push(['personnel','Dossiers du personnel'],['structures','Structures'],['comptes','Comptes et rôles'],['parametres','Paramètres']);
-  if(r==='rh'||r==='administrateur') items.push(['audit','Journal d’audit']);
-  items.push(['notifications','Notifications'],['compte','Mon compte']);
-  return items;
+function navGroups(){
+  const r=state.user.role;
+  const groups=[['Menu',[['dashboard','Tableau de bord']]]];
+  if(state.boot.myEmployee) groups.push(['Mon espace',
+    [['dossier','Mon dossier'],['conges','Mes congés'],['documents','Mes documents']]]);
+  const gestion=[];
+  if(r==='responsable') gestion.push(['validation','Congés à valider'],['personnel','Personnel de ma structure']);
+  if(r==='rh') gestion.push(['validation','Validations RH'],['personnel','Dossiers du personnel']);
+  if(r==='administrateur') gestion.push(['personnel','Dossiers du personnel'],['structures','Structures'],
+    ['comptes','Comptes et rôles'],['parametres','Paramètres']);
+  if(r==='rh'||r==='administrateur') gestion.push(['audit','Journal d’audit']);
+  if(gestion.length) groups.push(['Gestion',gestion]);
+  groups.push(['Compte',[['notifications','Notifications'],['compte','Mon compte']]]);
+  return groups;
 }
-const NAV_ICON={dashboard:'◆',dossier:'●',conges:'◐',documents:'▤',validation:'✓',personnel:'♟',
-  structures:'▦',comptes:'⚿',parametres:'⚙',audit:'☰',notifications:'♪',compte:'◎'};
+const NAV_ICON={dashboard:'▦',dossier:'◎',conges:'◐',documents:'▤',validation:'✓',personnel:'♟',
+  structures:'▧',comptes:'⚿',parametres:'⚙',audit:'☰',notifications:'♪',compte:'●'};
 function renderNav(){
-  $('#main-nav').innerHTML = navItems().map(([v,label],i) =>
-    `<button data-view="${v}" style="--i:${i}" class="${state.view===v?'active':''}"><span class="nav-ico" aria-hidden="true">${NAV_ICON[v]||'•'}</span>${esc(label)}</button>`).join('');
+  $('#main-nav').innerHTML = navGroups().map(([group,items]) =>
+    `<p class="nav-group">${esc(group)}</p>` + items.map(([v,label]) =>
+    `<button data-view="${v}" class="${state.view===v?'active':''}"><span class="nav-ico" aria-hidden="true">${NAV_ICON[v]||'•'}</span>${esc(label)}</button>`).join('')
+  ).join('');
   document.querySelectorAll('#main-nav button').forEach(b=>b.onclick=()=>showView(b.dataset.view));
 }
 async function showView(view){
-  state.view=view; renderNav(); showError('');
+  state.view=view; renderNav(); showError(''); const gs=$('#global-search'); if(gs) gs.value='';
   const titles={dashboard:'Tableau de bord',dossier:'Mon dossier',conges:'Mes congés',documents:'Mes demandes administratives',
     validation:'Demandes à traiter',personnel:'Personnel',structures:'Structures',comptes:'Comptes et rôles',
     parametres:'Paramètres',audit:'Journal d’audit',notifications:'Notifications',compte:'Mon compte'};
@@ -94,14 +182,20 @@ const VIEWS = {
   async dashboard(c){
     const b=state.boot, s=b.stats||{};
     let cards='';
-    const card=(num,label,extra='')=>`<div class="card"><div class="num" data-count="${esc(num)}">${esc(num)}</div><div class="card-label">${esc(label)}</div>${extra}</div>`;
+    const card=(num,label,extra='',ico='▦',tone='')=>`<div class="card">
+      <div class="kpi-head"><span class="kpi-ico ${tone}" aria-hidden="true">${ico}</span></div>
+      <div class="num" data-count="${esc(num)}">${esc(num)}</div><div class="card-label">${esc(label)}</div>${extra}</div>`;
     const balanceBar=b.myBalance&&b.myBalance.acquired>0
       ? `<div class="progress" role="img" aria-label="Solde de congé restant"><div class="progress-bar" style="width:${Math.max(0,Math.min(100,Math.round(b.myBalance.remaining/b.myBalance.acquired*100)))}%"></div></div><div class="progress-label">${esc(b.myBalance.remaining)} / ${esc(b.myBalance.acquired)} jours restants</div>` : '';
-    if(b.myBalance) cards+=card(b.myBalance.remaining,'jours de congé restants ('+b.myBalance.year+')',balanceBar)
-      +card(b.myBalance.available,'jours disponibles (demandes en cours déduites)')+card(b.myBalance.used,'jours déjà pris');
-    if(s.employees!==undefined) cards+=card(s.employees,'employés actifs')+card(s.structures,'structures')
-      +card(s.leavePendingRh,'congés en attente du service RH')+card(s.adminPending,'demandes administratives à traiter');
-    if(s.team!==undefined) cards+=card(s.team,'employés dans ma structure')+card(s.leavePendingManager,'congés en attente de ma validation');
+    if(b.myBalance) cards+=card(b.myBalance.remaining,'jours de congé restants ('+b.myBalance.year+')',balanceBar,'◐','teal')
+      +card(b.myBalance.available,'jours disponibles (demandes en cours déduites)','','✓')
+      +card(b.myBalance.used,'jours déjà pris','','▤','navy');
+    if(s.employees!==undefined) cards+=card(s.employees,'employés actifs','','♟')
+      +card(s.structures,'structures','','▧','navy')
+      +card(s.leavePendingRh,'congés en attente du service RH','','◐','amber')
+      +card(s.adminPending,'demandes administratives à traiter','','▤','teal');
+    if(s.team!==undefined) cards+=card(s.team,'employés dans ma structure','','♟')
+      +card(s.leavePendingManager,'congés en attente de ma validation','','◐','amber');
     const quick=[];
     if(b.myEmployee) quick.push(['conges','Nouvelle demande de congé'],['documents','Demander un document']);
     if(['responsable','rh'].includes(b.user.role)) quick.push(['validation','Demandes à traiter']);
@@ -137,11 +231,12 @@ const VIEWS = {
     const mine=requests.filter(r=>r.employee_id===state.boot.myEmployee?.id);
     c.innerHTML=`<div class="toolbar"><button class="btn primary" id="new-leave">Nouvelle demande de congé</button>
       <span class="muted">Jours ouvrables : vendredi et samedi exclus (à confirmer avec l’IEPP).</span></div>
-      <div class="panel">${table(['Référence','Type','Période','Jours','Motif','État',''],
+      <div class="panel">${table(['Référence','Type','Période','Jours','Motif','État','Document remis',''],
         mine.map(r=>[esc(r.reference),esc(r.type_label),fmtDate(r.start_date)+' → '+fmtDate(r.end_date),r.working_days,
           esc(r.motif)+(r.refusal_motif?`<br><span class="error">Refus : ${esc(r.refusal_motif)}</span>`:''),
-          pill(LEAVE_STATUS,r.status),
+          pill(LEAVE_STATUS,r.status), docCell('leave',r),
           ['en_attente_responsable','en_attente_rh'].includes(r.status)?`<button class="btn small danger" data-cancel="${r.id}">Annuler</button>`:'']))}</div>`;
+    bindDownloads(c);
     $('#new-leave').onclick=()=>{
       openModal('Nouvelle demande de congé',`<form id="leave-form">
         <label>Type de congé<select name="typeId" required>${state.boot.leaveTypes.map(t=>`<option value="${t.id}">${esc(t.label)}${t.deducts_balance?'':' (sans déduction du solde)'}</option>`).join('')}</select></label>
@@ -164,11 +259,12 @@ const VIEWS = {
     const {requests}=await api('/api/admin-requests');
     const mine=requests.filter(r=>r.employee_id===state.boot.myEmployee?.id);
     c.innerHTML=`<div class="toolbar"><button class="btn primary" id="new-doc">Nouvelle demande de document</button></div>
-      <div class="panel">${table(['Référence','Document','Motif','État','Déposée le',''],
+      <div class="panel">${table(['Référence','Document demandé','Motif','État','Document remis','Déposée le',''],
         mine.map(r=>[esc(r.reference),esc(r.document_label),
           esc(r.motif||'—')+(r.refusal_motif?`<br><span class="error">Refus : ${esc(r.refusal_motif)}</span>`:''),
-          pill(ADMIN_STATUS,r.status),fmtDate(r.created_at),
+          pill(ADMIN_STATUS,r.status), docCell('admin',r), fmtDate(r.created_at),
           r.status==='en_attente'?`<button class="btn small danger" data-cancel="${r.id}">Annuler</button>`:'']))}</div>`;
+    bindDownloads(c);
     $('#new-doc').onclick=()=>{
       openModal('Demande administrative',`<form id="doc-form">
         <label>Document<select name="documentTypeId" required>${state.boot.documentTypes.map(t=>`<option value="${t.id}">${esc(t.label)}</option>`).join('')}</select></label>
@@ -188,32 +284,60 @@ const VIEWS = {
     const [{requests:leaves},{requests:docs}]=await Promise.all([api('/api/leave-requests'),api('/api/admin-requests')]);
     const stage=role==='responsable'?'en_attente_responsable':'en_attente_rh';
     const pending=leaves.filter(r=>r.status===stage && r.employee_id!==state.boot.myEmployee?.id);
-    let html=`<div class="panel"><h3>Congés en attente de ${role==='responsable'?'ma validation':'la validation finale RH'}</h3>
-      ${table(['Référence','Employé','Structure','Type','Période','Jours','Motif','Décision'],
-      pending.map(r=>[esc(r.reference),esc(r.prenom+' '+r.nom)+' ('+esc(r.matricule)+')',esc(r.structure_name),esc(r.type_label),
+    const person=(r)=>`<div class="person-cell"><div class="avatar" aria-hidden="true">${esc(initials(r.prenom+' '+r.nom))}</div>
+      <div><strong>${esc(r.prenom+' '+r.nom)}</strong><small>${esc(r.matricule)} · ${esc(r.structure_name)}</small></div></div>`;
+    let html=`<div class="panel"><h3>Congés en attente de ${role==='responsable'?'ma validation':'traitement par le service RH'}</h3>
+      ${table(['Référence','Employé','Type','Période','Jours','Motif','Décision'],
+      pending.map(r=>[esc(r.reference),person(r),esc(r.type_label),
         fmtDate(r.start_date)+' → '+fmtDate(r.end_date),r.working_days,esc(r.motif),
-        `<button class="btn small teal" data-approve="${r.id}">Accepter</button>
-         <button class="btn small danger" data-refuse="${r.id}">Refuser</button>`]))}</div>`;
+        `<div class="row-actions">${role==='rh'
+          ? `<button class="btn small teal" data-traiter-leave="${r.id}">Traiter</button>`
+          : `<button class="btn small teal" data-approve="${r.id}">Accepter</button>`}
+         <button class="btn small danger" data-refuse="${r.id}">Refuser</button></div>`]))}</div>`;
     if(role==='rh'){
       const todo=docs.filter(r=>['en_attente','en_cours'].includes(r.status)&&r.employee_id!==state.boot.myEmployee?.id);
       html+=`<div class="panel"><h3>Demandes administratives à traiter</h3>
-        ${table(['Référence','Employé','Document','Motif','État','Action'],
-        todo.map(r=>[esc(r.reference),esc(r.prenom+' '+r.nom),esc(r.document_label),esc(r.motif||'—'),pill(ADMIN_STATUS,r.status),
-          `${r.status==='en_attente'?`<button class="btn small" data-doc="${r.id}:en_cours">En cours</button>`:''}
-           <button class="btn small teal" data-doc="${r.id}:traitee">Traitée</button>
-           <button class="btn small danger" data-docrefuse="${r.id}">Refuser</button>`]))}</div>`;
+        ${table(['Référence','Employé','Document demandé','Motif','État','Action'],
+        todo.map(r=>[esc(r.reference),person(r),esc(r.document_label),esc(r.motif||'—'),pill(ADMIN_STATUS,r.status),
+          `<div class="row-actions">${r.status==='en_attente'?`<button class="btn small" data-doc="${r.id}:en_cours">En cours</button>`:''}
+           <button class="btn small teal" data-traiter-doc="${r.id}">Traiter</button>
+           <button class="btn small danger" data-docrefuse="${r.id}">Refuser</button></div>`]))}</div>`;
+      const doneLeaves=leaves.filter(r=>r.status==='validee').slice(0,10);
+      const doneDocs=docs.filter(r=>r.status==='traitee').slice(0,10);
+      if(doneLeaves.length||doneDocs.length){
+        html+=`<div class="panel"><h3>Demandes traitées récemment</h3>
+          ${table(['Référence','Employé','Demande','État','Document remis'],
+          [...doneLeaves.map(r=>[esc(r.reference),person(r),'Congé — '+esc(r.type_label),pill(LEAVE_STATUS,r.status),docCell('leave',r)]),
+           ...doneDocs.map(r=>[esc(r.reference),person(r),esc(r.document_label),pill(ADMIN_STATUS,r.status),docCell('admin',r)])])}</div>`;
+      }
     }
     c.innerHTML=html;
-    const decide=async(id,decision,motif)=>{
-      await act(()=>api(`/api/leave-requests/${id}/decision`,{method:'POST',body:{decision,motif}}),
-        decision==='approve'?'Demande acceptée.':'Demande refusée.');
-      await loadBootstrap(); showView('validation'); };
+    bindDownloads(c);
+    const decide=async(id,decision,motif,document)=>{
+      await act(()=>api(`/api/leave-requests/${id}/decision`,{method:'POST',body:{decision,motif,document}}),
+        decision==='approve'?(role==='rh'?'Demande traitée : congé validé, document remis à l’employé.':'Demande acceptée.'):'Demande refusée.');
+      closeModal(); await loadBootstrap(); showView('validation'); };
     c.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>decide(b.dataset.approve,'approve',''));
+    c.querySelectorAll('[data-traiter-leave]').forEach(b=>b.onclick=()=>{
+      const r=pending.find(x=>x.id==b.dataset.traiterLeave);
+      traiterModal({ title:'Traiter la demande de congé '+r.reference,
+        summary:`${r.prenom} ${r.nom} — ${r.type_label}, du ${fmtDate(r.start_date)} au ${fmtDate(r.end_date)} (${r.working_days} jour(s)). Joignez le document remis à l’employé, puis cliquez sur Traiter : le congé sera validé et le solde déduit.`,
+        onSubmit:(document)=>decide(r.id,'approve','',document) });
+    });
     c.querySelectorAll('[data-refuse]').forEach(b=>b.onclick=()=>motifModal('Motif de refus (obligatoire)',m=>decide(b.dataset.refuse,'refuse',m)));
     c.querySelectorAll('[data-doc]').forEach(b=>b.onclick=async()=>{
       const [id,status]=b.dataset.doc.split(':');
       await act(()=>api(`/api/admin-requests/${id}/process`,{method:'POST',body:{status}}),'Demande mise à jour.');
       await loadBootstrap(); showView('validation'); });
+    c.querySelectorAll('[data-traiter-doc]').forEach(b=>b.onclick=()=>{
+      const r=docs.find(x=>x.id==b.dataset.traiterDoc);
+      traiterModal({ title:'Traiter la demande '+r.reference,
+        summary:`${r.prenom} ${r.nom} — ${r.document_label}. Joignez le document remis à l’employé, puis cliquez sur Traiter pour terminer la demande.`,
+        onSubmit:async(document)=>{
+          await act(()=>api(`/api/admin-requests/${r.id}/process`,{method:'POST',body:{status:'traitee',document}}),
+            'Demande traitée : document remis à l’employé.');
+          closeModal(); await loadBootstrap(); showView('validation'); } });
+    });
     c.querySelectorAll('[data-docrefuse]').forEach(b=>b.onclick=()=>motifModal('Motif de refus (obligatoire)',async m=>{
       await act(()=>api(`/api/admin-requests/${b.dataset.docrefuse}/process`,{method:'POST',body:{status:'refusee',motif:m}}),'Demande refusée.');
       await loadBootstrap(); showView('validation'); }));
@@ -228,8 +352,11 @@ const VIEWS = {
     const load=async()=>{
       const q=encodeURIComponent($('#emp-q').value), st=$('#emp-structure').value;
       const {employees}=await api(`/api/employees?q=${q}${st?'&structureId='+st:''}`);
-      $('#emp-list').innerHTML=table(['Matricule','Nom','Poste','Grade','Structure','État',''],
-        employees.map(e=>[esc(e.matricule),esc(e.prenom+' '+e.nom),esc(e.poste||'—'),esc(e.grade||'—'),esc(e.structure_name),
+      $('#emp-list').innerHTML=table(['Matricule','Employé','Poste','Grade','Structure','État',''],
+        employees.map(e=>[esc(e.matricule),
+          `<div class="person-cell"><div class="avatar" aria-hidden="true">${esc(initials(e.prenom+' '+e.nom))}</div>
+           <div><strong>${esc(e.prenom+' '+e.nom)}</strong><small>${esc(e.email||e.telephone||'—')}</small></div></div>`,
+          esc(e.poste||'—'),esc(e.grade||'—'),esc(e.structure_name),
           e.active?'<span class="pill ok">Actif</span>':'<span class="pill bad">Inactif</span>',
           `<button class="btn small" data-view-emp="${e.id}">Dossier</button>${canEdit?` <button class="btn small" data-edit-emp="${e.id}">Modifier</button>`:''}`]));
       c.querySelectorAll('[data-view-emp]').forEach(b=>b.onclick=()=>employeeModal(Number(b.dataset.viewEmp),false));
@@ -412,20 +539,15 @@ $('#toggle-password').onclick=()=>{
 $('#login-form').onsubmit=async(ev)=>{
   ev.preventDefault(); $('#login-error').textContent='';
   const identifiant=$('#login-identifiant').value.trim(), password=$('#login-password').value;
-  if(!identifiant||!password){ $('#login-error').textContent='Entrez votre identifiant et votre mot de passe.';
-    restartAnim(document.querySelector('#login-view .login-shell'),'shake'); return; }
+  if(!identifiant||!password){ $('#login-error').textContent='Entrez votre identifiant et votre mot de passe.'; return; }
   const submit=$('#login-submit'); submit.disabled=true; submit.classList.add('loading'); submit.textContent='Connexion en cours…';
   try{
     const d=await api('/api/auth/login',{method:'POST',body:{identifiant,password}});
     state.csrf=d.csrfToken; state.user=d.user;
     $('#login-password').value='';
     if(d.mustChangePassword){ showChangePassword(password); return; }
-    if(!REDUCED_MOTION){ document.querySelector('#login-view .login-shell').classList.add('success-exit');
-      await new Promise(r=>setTimeout(r,300)); }
     await loadBootstrap(); showView('dashboard');
-    document.querySelector('#login-view .login-shell').classList.remove('success-exit');
-  }catch(e){ $('#login-error').textContent=e.message;
-    restartAnim(document.querySelector('#login-view .login-shell'),'shake'); }
+  }catch(e){ $('#login-error').textContent=e.message; }
   finally{ submit.disabled=false; submit.classList.remove('loading'); submit.textContent='Se connecter'; }
 };
 function showChangePassword(currentPassword=''){
@@ -437,7 +559,7 @@ function showChangePassword(currentPassword=''){
 $('#change-password-form').onsubmit=async(ev)=>{
   ev.preventDefault(); $('#cp-error').textContent='';
   const current=$('#cp-current').value, next=$('#cp-next').value, confirm=$('#cp-confirm').value;
-  const shakeCp=()=>restartAnim(document.querySelector('#change-password-view .login-shell'),'shake');
+  const shakeCp=()=>{};
   if(next.length<12){ $('#cp-error').textContent='Le nouveau mot de passe doit contenir au moins 12 caractères.'; shakeCp(); return; }
   if(next!==confirm){ $('#cp-error').textContent='La confirmation ne correspond pas au nouveau mot de passe.'; shakeCp(); return; }
   const submit=$('#cp-submit'); submit.disabled=true; submit.classList.add('loading');
@@ -456,6 +578,11 @@ async function doLogout(){
 $('#cp-logout').onclick=doLogout;
 $('#logout-btn').onclick=doLogout;
 $('#notif-btn').onclick=()=>showView('notifications');
+$('#global-search').addEventListener('input',(ev)=>{
+  const q=ev.target.value.trim().toLowerCase();
+  document.querySelectorAll('#view-content tbody tr').forEach(tr=>{
+    tr.style.display=!q||tr.textContent.toLowerCase().includes(q)?'':'none'; });
+});
 
 (async()=>{
   try{

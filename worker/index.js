@@ -59,14 +59,20 @@ const SCHEMA = [
   start_date TEXT NOT NULL, end_date TEXT NOT NULL, working_days REAL NOT NULL,
   motif TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN
     ('en_attente_responsable','en_attente_rh','validee','refusee','annulee')),
-  refusal_motif TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  refusal_motif TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  treated_document_name TEXT, treated_document_type TEXT,
+  treated_document_size INTEGER, treated_document_data TEXT,
+  treated_document_uploaded_at TEXT)`,
 `CREATE TABLE IF NOT EXISTS admin_requests(
   id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE,
   employee_id INTEGER NOT NULL REFERENCES employees(id),
   document_type_id INTEGER NOT NULL REFERENCES document_types(id),
   motif TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL CHECK(status IN ('en_attente','en_cours','traitee','refusee','annulee')),
-  refusal_motif TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  refusal_motif TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  treated_document_name TEXT, treated_document_type TEXT,
+  treated_document_size INTEGER, treated_document_data TEXT,
+  treated_document_uploaded_at TEXT)`,
 `CREATE TABLE IF NOT EXISTS notifications(
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id),
   message TEXT NOT NULL, entity_type TEXT, entity_id INTEGER,
@@ -122,6 +128,54 @@ function workingDays(start, end) {
   while (d <= last) { const day=d.getUTCDay(); if (day!==5 && day!==6) n++; d.setUTCDate(d.getUTCDate()+1); }
   return n;
 }
+/* Document remis par le service RH lors du traitement (PDF/JPG/PNG, 2 Mo max),
+   reçu en base64 ; type vérifié par les octets d'en-tête (magic bytes). */
+const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
+function base64ToBytes(b64) {
+  const bin = atob(b64); const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function bytesToBase64(bytes) {
+  let bin = ''; const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK)
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  return btoa(bin);
+}
+function validateDocument(doc, required) {
+  if (!doc || !doc.dataBase64) {
+    if (required) bad('Joignez le document remis à l’employé (PDF, JPG ou PNG, 2 Mo maximum) avant de cliquer sur Traiter.');
+    return null;
+  }
+  const dataBase64 = String(doc.dataBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64) || dataBase64.length % 4 === 1)
+    bad('Document illisible : réessayez avec un fichier PDF, JPG ou PNG.');
+  let buf; try { buf = base64ToBytes(dataBase64); }
+  catch { bad('Document illisible : réessayez avec un fichier PDF, JPG ou PNG.'); }
+  if (!buf.length) bad('Document vide.');
+  if (buf.length > MAX_DOCUMENT_BYTES) bad('Document trop volumineux : 2 Mo maximum.');
+  let type = null;
+  if (buf[0]===0x25 && buf[1]===0x50 && buf[2]===0x44 && buf[3]===0x46 && buf[4]===0x2D) type = 'application/pdf';
+  else if (buf[0]===0xFF && buf[1]===0xD8 && buf[2]===0xFF) type = 'image/jpeg';
+  else if (buf[0]===0x89 && buf[1]===0x50 && buf[2]===0x4E && buf[3]===0x47) type = 'image/png';
+  if (!type) bad('Format non accepté : joignez un document PDF, JPG ou PNG.');
+  if (doc.type && doc.type !== type && !(type==='image/jpeg' && doc.type==='image/jpg'))
+    bad('Le contenu du fichier ne correspond pas à son format déclaré (PDF, JPG ou PNG uniquement).');
+  let name = clean(String(doc.name || 'document'), 150).split(/[\\/]/).pop()
+    .replace(/[\u0000-\u001f\u007f"]/g, '').trim() || 'document';
+  const ext = type==='application/pdf' ? '.pdf' : type==='image/jpeg' ? '.jpg' : '.png';
+  if (!name.toLowerCase().endsWith(ext) && !(ext==='.jpg' && name.toLowerCase().endsWith('.jpeg'))) name += ext;
+  return { name, type, size: buf.length, dataBase64: bytesToBase64(buf) };
+}
+function documentResponse(row) {
+  const headers = securityHeaders(new Headers({
+    'Content-Type': row.treated_document_type || 'application/octet-stream',
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(row.treated_document_name || 'document')}`,
+  }));
+  return new Response(base64ToBytes(row.treated_document_data), { status: 200, headers });
+}
+const canDownloadDocument = (session, employeeId) =>
+  ['administrateur','rh'].includes(session.role) || session.employee_id === employeeId;
 const hex = (buf) => [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
 const unhex = (s) => new Uint8Array((s.match(/.{2}/g)||[]).map(h=>parseInt(h,16)));
 const randomHex = (bytes) => hex(crypto.getRandomValues(new Uint8Array(bytes)).buffer);
@@ -177,6 +231,15 @@ let schemaFor = null; // par isolate ; l'init reste idempotente en base
 async function ensureInitialized(db, env) {
   if (schemaFor !== db.DB) {
     await db.DB.batch(SCHEMA.map(sql => db.DB.prepare(sql)));
+    /* Migration document de traitement sur base D1 existante : ajout de
+       colonnes uniquement (IF NOT EXISTS via PRAGMA), aucune donnée effacée. */
+    for (const table of ['leave_requests', 'admin_requests']) {
+      const cols = (await db.all(`PRAGMA table_info(${table})`)).map(c => c.name);
+      for (const [col, type] of [['treated_document_name','TEXT'],['treated_document_type','TEXT'],
+          ['treated_document_size','INTEGER'],['treated_document_data','TEXT'],
+          ['treated_document_uploaded_at','TEXT']])
+        if (!cols.includes(col)) await db.run(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+    }
     if (!await db.first("SELECT value FROM settings WHERE key='annual_leave_days'"))
       await setSetting(db, 'annual_leave_days', '30');
     for (const [label, ded] of [['Congé annuel',1],['Congé exceptionnel',1],['Congé maladie',0],['Congé sans solde',0],['Autorisation d’absence',1]])
@@ -421,6 +484,8 @@ async function api(request, env, url) {
   if (!session) throw new HttpError(401,'Connexion requise.');
   if (m!=='GET' && request.headers.get('x-csrf-token') !== session.csrf_token)
     throw new HttpError(403,'Jeton CSRF invalide, rechargez la page.');
+  if (m!=='GET' && Number(request.headers.get('content-length')||0) > 4*1024*1024)
+    bad('Requête trop volumineuse (document : 2 Mo maximum).');
   const body = m==='GET' ? {} : await request.json().catch(()=>({}));
 
   if (session.must_change_password
@@ -616,7 +681,10 @@ async function api(request, env, url) {
     return json(200, { ok:true }); }
 
   /* leave requests */
-  const leaveSelect = `SELECT lr.*,lt.label AS type_label,lt.deducts_balance,
+  const leaveSelect = `SELECT lr.id,lr.reference,lr.employee_id,lr.type_id,lr.start_date,lr.end_date,
+    lr.working_days,lr.motif,lr.status,lr.refusal_motif,lr.created_at,lr.updated_at,
+    lr.treated_document_name,lr.treated_document_type,lr.treated_document_size,lr.treated_document_uploaded_at,
+    lt.label AS type_label,lt.deducts_balance,
     e.nom,e.prenom,e.matricule,e.structure_id,s.name AS structure_name,ru.role AS requester_role
     FROM leave_requests lr JOIN leave_types lt ON lt.id=lr.type_id
     JOIN employees e ON e.id=lr.employee_id JOIN structures s ON s.id=e.structure_id
@@ -685,12 +753,24 @@ async function api(request, env, url) {
     await audit(db, session, 'annulation_demande_conge', 'demande_conge', id, lr.reference);
     return json(200, { ok:true });
   }
+  if (seg[1]==='leave-requests' && seg[2] && seg[3]==='document' && m==='GET') {
+    const row = await db.first(`SELECT employee_id,treated_document_name,treated_document_type,treated_document_data
+      FROM leave_requests WHERE id=?`, Number(seg[2]));
+    if (!row) notFound('Demande introuvable.');
+    if (!canDownloadDocument(session, row.employee_id))
+      forbidden('Document réservé à l’employé concerné, au service RH et à l’administrateur.');
+    if (!row.treated_document_data) notFound('Aucun document joint à cette demande.');
+    return documentResponse(row);
+  }
   if (seg[1]==='leave-requests' && seg[2] && seg[3]==='decision' && m==='POST') {
     const id = Number(seg[2]);
     const decision = body.decision, motif = clean(body.motif,500);
     if (!['approve','refuse'].includes(decision)) bad('Décision invalide.');
     if (decision==='refuse' && !motif) bad('Le motif de refus est obligatoire.');
     const lr = await db.first(`${leaveSelect} WHERE lr.id=?`, id);
+    const treatedDocument = validateDocument(body.document,
+      !!(lr && lr.status==='en_attente_rh' && session.role==='rh' && decision==='approve'
+        && !(session.employee_id && session.employee_id===lr.employee_id)));
     if (!lr) notFound('Demande introuvable.');
     if (session.employee_id && session.employee_id===lr.employee_id)
       forbidden('Vous ne pouvez pas décider sur votre propre demande.');
@@ -713,16 +793,22 @@ async function api(request, env, url) {
     } else conflict('Cette demande a déjà été décidée.');
     /* Mise à jour conditionnelle : une seule décision gagne, le solde n'est
        déduit qu'après, exactement une fois. */
-    const r = await db.run('UPDATE leave_requests SET status=?,refusal_motif=?,updated_at=? WHERE id=? AND status=?',
-      nextStatus, decision==='refuse'?motif:null, now(), id, lr.status);
+    const r = treatedDocument
+      ? await db.run(`UPDATE leave_requests SET status=?,refusal_motif=?,updated_at=?,
+          treated_document_name=?,treated_document_type=?,treated_document_size=?,
+          treated_document_data=?,treated_document_uploaded_at=? WHERE id=? AND status=?`,
+        nextStatus, decision==='refuse'?motif:null, now(), treatedDocument.name, treatedDocument.type,
+        treatedDocument.size, treatedDocument.dataBase64, now(), id, lr.status)
+      : await db.run('UPDATE leave_requests SET status=?,refusal_motif=?,updated_at=? WHERE id=? AND status=?',
+        nextStatus, decision==='refuse'?motif:null, now(), id, lr.status);
     if (!db.changes(r)) conflict('Cette demande a déjà été décidée.');
     if (nextStatus==='validee' && lr.deducts_balance)
       await db.run('UPDATE balances SET used=used+? WHERE employee_id=? AND year=?',
         lr.working_days, lr.employee_id, Number(lr.start_date.slice(0,4)));
     await audit(db, session, decision==='approve'?'validation_conge':'refus_conge', 'demande_conge', id,
-      `${lr.reference} → ${nextStatus}${motif?' — '+motif:''}`);
+      `${lr.reference} → ${nextStatus}${motif?' — '+motif:''}${treatedDocument?' — document : '+treatedDocument.name:''}`);
     await notifyUser(db, await userForEmployee(db, lr.employee_id),
-      `Votre demande de congé ${lr.reference} : ${nextStatus==='validee'?'validée':nextStatus==='refusee'?'refusée':'en attente de validation du service RH'}.`,
+      `Votre demande de congé ${lr.reference} : ${nextStatus==='validee'?'validée et traitée — document disponible : '+(treatedDocument?treatedDocument.name:''):nextStatus==='refusee'?'refusée':'en attente de validation du service RH'}.`,
       'demande_conge', id);
     if (nextStatus==='en_attente_rh')
       await notifyRole(db, 'rh', `Demande de congé ${lr.reference} en attente de validation finale.`, 'demande_conge', id);
@@ -730,7 +816,10 @@ async function api(request, env, url) {
   }
 
   /* administrative requests */
-  const adminSelect = `SELECT ar.*,dt.label AS document_label,e.nom,e.prenom,e.matricule,e.structure_id,s.name AS structure_name
+  const adminSelect = `SELECT ar.id,ar.reference,ar.employee_id,ar.document_type_id,ar.motif,ar.status,
+    ar.refusal_motif,ar.created_at,ar.updated_at,
+    ar.treated_document_name,ar.treated_document_type,ar.treated_document_size,ar.treated_document_uploaded_at,
+    dt.label AS document_label,e.nom,e.prenom,e.matricule,e.structure_id,s.name AS structure_name
     FROM admin_requests ar JOIN document_types dt ON dt.id=ar.document_type_id
     JOIN employees e ON e.id=ar.employee_id JOIN structures s ON s.id=e.structure_id`;
   if (p==='/api/admin-requests' && m==='GET') {
@@ -755,6 +844,15 @@ async function api(request, env, url) {
       'demande_administrative', id);
     return json(201, { request:await db.first(`${adminSelect} WHERE ar.id=?`, id) });
   }
+  if (seg[1]==='admin-requests' && seg[2] && seg[3]==='document' && m==='GET') {
+    const row = await db.first(`SELECT employee_id,treated_document_name,treated_document_type,treated_document_data
+      FROM admin_requests WHERE id=?`, Number(seg[2]));
+    if (!row) notFound('Demande introuvable.');
+    if (!canDownloadDocument(session, row.employee_id))
+      forbidden('Document réservé à l’employé concerné, au service RH et à l’administrateur.');
+    if (!row.treated_document_data) notFound('Aucun document joint à cette demande.');
+    return documentResponse(row);
+  }
   if (seg[1]==='admin-requests' && seg[2] && seg[3]==='process' && m==='POST') {
     requireRole(session,['rh']);
     const id = Number(seg[2]), status = body.status, motif = clean(body.motif,500);
@@ -764,13 +862,20 @@ async function api(request, env, url) {
     if (session.employee_id===ar.employee_id) forbidden('Vous ne pouvez pas traiter votre propre demande.');
     const allowed = { en_attente:['en_cours','traitee','refusee'], en_cours:['traitee','refusee'] };
     if (!(allowed[ar.status]||[]).includes(status)) conflict('Transition d’état non autorisée.');
-    const r = await db.run('UPDATE admin_requests SET status=?,refusal_motif=?,updated_at=? WHERE id=? AND status=?',
-      status, status==='refusee'?motif:null, now(), id, ar.status);
+    const treatedDocument = validateDocument(body.document, status==='traitee');
+    const r = treatedDocument
+      ? await db.run(`UPDATE admin_requests SET status=?,refusal_motif=?,updated_at=?,
+          treated_document_name=?,treated_document_type=?,treated_document_size=?,
+          treated_document_data=?,treated_document_uploaded_at=? WHERE id=? AND status=?`,
+        status, status==='refusee'?motif:null, now(), treatedDocument.name, treatedDocument.type,
+        treatedDocument.size, treatedDocument.dataBase64, now(), id, ar.status)
+      : await db.run('UPDATE admin_requests SET status=?,refusal_motif=?,updated_at=? WHERE id=? AND status=?',
+        status, status==='refusee'?motif:null, now(), id, ar.status);
     if (!db.changes(r)) conflict('Cette demande a déjà été traitée.');
     await audit(db, session, 'traitement_demande_administrative', 'demande_administrative', id,
-      `${ar.reference} → ${status}${motif?' — '+motif:''}`);
+      `${ar.reference} → ${status}${motif?' — '+motif:''}${treatedDocument?' — document : '+treatedDocument.name:''}`);
     await notifyUser(db, await userForEmployee(db, ar.employee_id),
-      `Votre demande ${ar.reference} (${ar.document_label}) : ${status}.`, 'demande_administrative', id);
+      `Votre demande ${ar.reference} (${ar.document_label}) : ${status}${treatedDocument?' — document disponible : '+treatedDocument.name:''}.`, 'demande_administrative', id);
     return json(200, { request:await db.first(`${adminSelect} WHERE ar.id=?`, id) });
   }
   if (seg[1]==='admin-requests' && seg[2] && seg[3]==='cancel' && m==='POST') {
