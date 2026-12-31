@@ -1,0 +1,185 @@
+/* Tests de l'édition Cloudflare (worker/index.js) avec un faux D1 en mémoire
+   (node:sqlite derrière l'interface prepare/bind/first/all/run/batch). */
+import assert from 'node:assert';
+import { DatabaseSync } from 'node:sqlite';
+import worker from '../worker/index.js';
+
+function fakeD1() {
+  const sqlite = new DatabaseSync(':memory:');
+  const wrap = (sql, args=[]) => ({
+    bind: (...a) => wrap(sql, a),
+    first: async () => sqlite.prepare(sql).get(...args) ?? null,
+    all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
+    run: async () => {
+      const r = sqlite.prepare(sql).run(...args);
+      return { meta: { last_row_id: Number(r.lastInsertRowid), changes: Number(r.changes) } };
+    },
+    _exec: () => sqlite.prepare(sql).run(...args),
+  });
+  return {
+    prepare: (sql) => wrap(sql),
+    batch: async (stmts) => { for (const s of stmts) s._exec(); return []; },
+    _sqlite: sqlite,
+  };
+}
+
+/* Les mots de passe initiaux en clair ne sont jamais dans le code livré :
+   les fournir au test via l'environnement, ex.
+   INITIAL_PASSWORDS_JSON='{"bourahla.moncif":"…",…}' npm run test:cloudflare */
+const INITIAL = JSON.parse(process.env.INITIAL_PASSWORDS_JSON || '{}');
+if (Object.keys(INITIAL).length !== 6) {
+  console.error('INITIAL_PASSWORDS_JSON manquant : 6 mots de passe initiaux requis pour ce test.');
+  process.exit(2);
+}
+const ADMIN_PW = 'MotDePasseProf2026!';
+let passed = 0;
+const check = (name, cond) => { assert.ok(cond, name); passed++; console.log('ok -', name); };
+
+const env = { DB: fakeD1(), ADMIN_IDENTIFIANT: 'prof', ADMIN_PASSWORD: ADMIN_PW };
+const base = 'https://gestion-personnel-iepp-groupe-15.wesx-dz.workers.dev';
+async function call(method, path, { body, cookie, csrf } = {}) {
+  const headers = { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' };
+  if (cookie) headers.cookie = cookie;
+  if (csrf) headers['x-csrf-token'] = csrf;
+  const res = await worker.fetch(new Request(base + path, {
+    method, headers, body: body ? JSON.stringify(body) : undefined }), env);
+  const data = await res.json().catch(() => ({}));
+  const setCookie = res.headers.get('set-cookie') || '';
+  return { status: res.status, data, setCookie,
+           cookie: setCookie.split(';')[0] || cookie };
+}
+async function login(identifiant, password) {
+  const r = await call('POST', '/api/auth/login', { body: { identifiant, password } });
+  return { ...r, csrf: r.data.csrfToken };
+}
+async function loginAndChange(identifiant, initial, next) {
+  const s = await login(identifiant, initial);
+  assert.equal(s.status, 200, `login ${identifiant}`);
+  assert.equal(s.data.mustChangePassword, true, `changement forcé ${identifiant}`);
+  const blocked = await call('GET', '/api/bootstrap', s);
+  assert.equal(blocked.status, 403, `accès bloqué avant changement ${identifiant}`);
+  const ch = await call('POST', '/api/auth/change-password',
+    { ...s, body: { currentPassword: initial, newPassword: next } });
+  assert.equal(ch.status, 200, `changement ${identifiant}`);
+  return s;
+}
+
+/* health + seed */
+let r = await call('GET', '/api/health');
+check('health ok + adminConfigured', r.status === 200 && r.data.ok && r.data.adminConfigured === true);
+check('health platform cloudflare', r.data.platform === 'cloudflare-worker-d1');
+const q = (sql) => env.DB._sqlite.prepare(sql).get();
+check('7 comptes créés', q('SELECT COUNT(*) c FROM users').c === 7);
+check('6 dossiers créés', q('SELECT COUNT(*) c FROM employees').c === 6);
+check('1 structure IEPP Groupe 15', q("SELECT COUNT(*) c FROM structures WHERE name='IEPP — Groupe 15'").c === 1);
+check('demandes pré-créées', q('SELECT COUNT(*) c FROM leave_requests').c === 3
+  && q('SELECT COUNT(*) c FROM admin_requests').c === 2);
+check('aucune donnée personnelle inventée',
+  q("SELECT COUNT(*) c FROM employees WHERE date_naissance IS NOT NULL OR telephone<>'' OR email<>''").c === 0);
+check('solde TAHI 2027 déduit (27 restants)',
+  q(`SELECT b.acquired-b.used AS r FROM balances b JOIN employees e ON e.id=b.employee_id
+     WHERE e.matricule='G15-001' AND b.year=2027`).r === 27);
+r = await call('GET', '/api/health');
+check('seed idempotent (toujours 7 comptes)', q('SELECT COUNT(*) c FROM users').c === 7);
+
+/* mauvais mot de passe / anonyme */
+r = await login('tahi.aimen', 'mauvais-mot-de-passe');
+check('mauvais mot de passe rejeté', r.status === 401);
+r = await call('GET', '/api/bootstrap');
+check('anonyme rejeté', r.status === 401);
+
+/* Prof : secret, cookie sécurisé, changement forcé */
+const prof = await login('prof', ADMIN_PW);
+check('prof login avec le secret', prof.status === 200 && prof.data.user.role === 'administrateur');
+check('cookie HttpOnly Secure SameSite=Lax',
+  /HttpOnly/.test(prof.setCookie) && /Secure/.test(prof.setCookie) && /SameSite=Lax/.test(prof.setCookie));
+check('prof bloqué avant changement',
+  (await call('GET', '/api/bootstrap', prof)).status === 403);
+await call('POST', '/api/auth/change-password',
+  { ...prof, body: { currentPassword: ADMIN_PW, newPassword: 'NouveauMotDePasseProf2026!' } });
+r = await call('GET', '/api/users', prof);
+check('prof voit les 7 comptes', r.status === 200 && r.data.users.length === 7);
+check('noms exacts du roster',
+  ['Prof','BOURAHLA MONCIF SALAH EDDINE','MAHSAH FAIZ ADLENE','TAHI AIMEN',
+   'RABAHALLAH IMAD EDDINE','GUERNINE ACHREF','ALLALI RIAD']
+   .every(n => r.data.users.some(u => u.display_name === n)));
+
+/* chaque RH/employé : mot de passe initial unique + changement forcé */
+const sessions = {};
+for (const [identifiant, initial] of Object.entries(INITIAL)) {
+  sessions[identifiant] = await loginAndChange(identifiant, initial, `Perso-${identifiant}-2026!`);
+  passed++; console.log('ok - login + changement forcé', identifiant);
+  const relogin = await login(identifiant, initial);
+  check(`ancien mot de passe initial rejeté (${identifiant})`, relogin.status === 401);
+}
+check('mots de passe initiaux tous uniques',
+  new Set(Object.values(INITIAL)).size === 6);
+
+/* circuit congé : employé -> RH, solde déduit une fois */
+const allali = sessions['allali.riad'], rh = sessions['bourahla.moncif'];
+let boot = await call('GET', '/api/bootstrap', allali);
+check('bootstrap employé + solde', boot.status === 200 && boot.data.myBalance.remaining >= 28);
+const year = new Date().getFullYear();
+const before = boot.data.myBalance;
+const typeId = boot.data.leaveTypes.find(t => t.label === 'Congé annuel').id;
+r = await call('POST', '/api/leave-requests', { ...allali, body: {
+  typeId, startDate: `${year}-03-02`, endDate: `${year}-03-03`, motif: 'Congé annuel' } });
+check('demande de congé créée en attente RH',
+  r.status === 201 && r.data.request.status === 'en_attente_rh');
+const leaveId = r.data.request.id, days = r.data.request.working_days;
+r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
+  { ...allali, body: { decision: 'approve' } });
+check('employé ne peut pas valider (403)', r.status === 403);
+r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
+  { ...rh, body: { decision: 'approve' } });
+check('validation RH', r.status === 200 && r.data.request.status === 'validee');
+boot = await call('GET', '/api/bootstrap', allali);
+check('solde déduit exactement une fois',
+  boot.data.myBalance.used === before.used + days
+  && boot.data.myBalance.remaining === before.remaining - days);
+r = await call('POST', `/api/leave-requests/${leaveId}/decision`,
+  { ...sessions['mahsah.faiz'], body: { decision: 'approve' } });
+check('double décision rejetée (409)', r.status === 409);
+boot = await call('GET', '/api/bootstrap', allali);
+check('solde inchangé après double décision',
+  boot.data.myBalance.remaining === before.remaining - days);
+
+/* refus avec motif obligatoire + pas d'auto-validation RH */
+const guernine = sessions['guernine.achref'];
+r = await call('GET', '/api/leave-requests?status=en_attente_rh', rh);
+const pendingSeed = r.data.requests.find(x => x.reference === 'CG-2027-0002');
+check('demande pré-créée en attente RH visible', !!pendingSeed);
+r = await call('POST', `/api/leave-requests/${pendingSeed.id}/decision`,
+  { ...rh, body: { decision: 'refuse' } });
+check('refus sans motif rejeté', r.status === 400);
+r = await call('POST', `/api/leave-requests/${pendingSeed.id}/decision`,
+  { ...rh, body: { decision: 'refuse', motif: 'Nécessités de service.' } });
+check('refus avec motif accepté', r.status === 200 && r.data.request.status === 'refusee');
+
+/* demande administrative traitée par RH */
+r = await call('POST', '/api/admin-requests', { ...guernine, body: {
+  documentTypeId: (await call('GET', '/api/bootstrap', guernine)).data.documentTypes[0].id,
+  motif: 'Attestation' } });
+check('demande administrative créée', r.status === 201 && r.data.request.status === 'en_attente');
+const docId = r.data.request.id;
+r = await call('POST', `/api/admin-requests/${docId}/process`,
+  { ...sessions['mahsah.faiz'], body: { status: 'traitee' } });
+check('demande administrative traitée par RH', r.status === 200 && r.data.request.status === 'traitee');
+
+/* CSRF + logout */
+r = await call('POST', '/api/admin-requests', { cookie: guernine.cookie, body: { documentTypeId: 1 } });
+check('POST sans CSRF rejeté', r.status === 403);
+r = await call('POST', '/api/auth/logout', { ...guernine, body: {} });
+check('logout', r.status === 200);
+r = await call('GET', '/api/bootstrap', guernine);
+check('session invalidée après logout', r.status === 401);
+
+/* sans secret ADMIN_PASSWORD : rien n'est créé, health le signale */
+const env2 = { DB: fakeD1(), ADMIN_IDENTIFIANT: 'prof' };
+const res2 = await worker.fetch(new Request(base + '/api/health'), env2);
+const health2 = await res2.json();
+check('sans secret : adminConfigured false, aucun compte',
+  health2.adminConfigured === false
+  && env2.DB._sqlite.prepare('SELECT COUNT(*) c FROM users').get().c === 0);
+
+console.log(`\n${passed} checks passed (cloudflare worker + D1 mock).`);

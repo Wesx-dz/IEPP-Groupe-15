@@ -1,0 +1,16 @@
+services:
+  gestion-personnel-iepp-groupe-15:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Optionnel, premier démarrage uniquement : surcharger les identifiants
+      # initiaux de Prof. Vide = valeurs par défaut (prof / Admin@2026),
+      # changement forcé à la première connexion dans tous les cas.
+      ADMIN_IDENTIFIANT: ${ADMIN_IDENTIFIANT:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    volumes:
+      - gp-iepp-data:/app/data
+volumes:
+  gp-iepp-data:

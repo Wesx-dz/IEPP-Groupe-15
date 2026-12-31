@@ -1,0 +1,14 @@
+{
+  "name": "gestion-personnel-iepp-groupe-15",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gestion du Personnel — IEPP Groupe 15 — Application de gestion du personnel — IEPP, Groupe 15 · réalisée par Wassin Tahi (version de production)",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node tests/e2e.test.js",
+    "test:cloudflare": "node tests/cloudflare.test.mjs"
+  }
+}

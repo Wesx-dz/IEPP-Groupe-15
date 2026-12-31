@@ -1,0 +1,436 @@
+'use strict';
+/* Gestion du Personnel — IEPP Groupe 15
+   Application de gestion du personnel — IEPP, Groupe 15 · réalisée par Wassin Tahi.
+   Version de production. */
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let state = { user:null, csrf:null, boot:null, view:'dashboard' };
+const ROLE_LABEL = { employe:'Employé', responsable:'Responsable hiérarchique', rh:'Service RH', administrateur:'Administrateur' };
+const LEAVE_STATUS = { en_attente_responsable:['En attente du responsable','warn'], en_attente_rh:['En attente du service RH','info'],
+  validee:['Validée','ok'], refusee:['Refusée','bad'], annulee:['Annulée',''] };
+const ADMIN_STATUS = { en_attente:['En attente','warn'], en_cours:['En cours de traitement','info'],
+  traitee:['Traitée','ok'], refusee:['Refusée','bad'], annulee:['Annulée',''] };
+const pill = (map,s) => { const [label,cls]=map[s]||[s,'']; return `<span class="pill ${cls}">${esc(label)}</span>`; };
+const fmtDate = (d) => d ? new Date(d.length<=10?d+'T00:00:00':d).toLocaleDateString('fr-DZ') : '—';
+
+async function api(path, opts={}) {
+  const res = await fetch(path, { method:opts.method||'GET',
+    headers:{'Content-Type':'application/json', ...(state.csrf?{'X-CSRF-Token':state.csrf}:{})},
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await res.json().catch(()=>({}));
+  if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+  return data;
+}
+function showError(e){ $('#app-error').textContent = e?.message || String(e||''); }
+function showSuccess(m){ $('#app-success').textContent=m||''; setTimeout(()=>{ if($('#app-success').textContent===m) $('#app-success').textContent=''; },5000); }
+async function act(fn, successMsg){ showError(''); try{ const r=await fn(); if(successMsg) showSuccess(successMsg); return r; }catch(e){ showError(e); throw e; } }
+
+function openModal(title, html){ $('#modal-title').textContent=title; $('#modal-body').innerHTML=html; $('#modal').hidden=false; }
+function closeModal(){ $('#modal').hidden=true; $('#modal-body').innerHTML=''; }
+$('#modal-close').onclick=closeModal;
+$('#modal').addEventListener('click',e=>{ if(e.target.id==='modal') closeModal(); });
+
+async function loadBootstrap(){
+  const b = await api('/api/bootstrap');
+  state.boot=b; state.user=b.user; state.csrf=b.csrfToken;
+  $('#login-view').hidden=true; $('#change-password-view').hidden=true; $('#app-view').hidden=false;
+  $('#side-name').textContent=b.user.displayName;
+  $('#side-role').textContent=(ROLE_LABEL[b.user.role]||b.user.role)+' · '+(b.user.identifiant||b.user.email||'');
+  const badge=$('#notif-badge');
+  badge.hidden=!b.unreadNotifications; badge.textContent=b.unreadNotifications||'';
+  renderNav();
+}
+function navItems(){
+  const r=state.user.role; const items=[['dashboard','Tableau de bord']];
+  if(state.boot.myEmployee) items.push(['dossier','Mon dossier'],['conges','Mes congés'],['documents','Mes documents']);
+  if(r==='responsable') items.push(['validation','Congés à valider'],['personnel','Personnel de ma structure']);
+  if(r==='rh') items.push(['validation','Validations RH'],['personnel','Dossiers du personnel']);
+  if(r==='administrateur') items.push(['personnel','Dossiers du personnel'],['structures','Structures'],['comptes','Comptes et rôles'],['parametres','Paramètres']);
+  if(r==='rh'||r==='administrateur') items.push(['audit','Journal d’audit']);
+  items.push(['notifications','Notifications'],['compte','Mon compte']);
+  return items;
+}
+const NAV_ICON={dashboard:'◆',dossier:'●',conges:'◐',documents:'▤',validation:'✓',personnel:'♟',
+  structures:'▦',comptes:'⚿',parametres:'⚙',audit:'☰',notifications:'♪',compte:'◎'};
+function renderNav(){
+  $('#main-nav').innerHTML = navItems().map(([v,label]) =>
+    `<button data-view="${v}" class="${state.view===v?'active':''}"><span class="nav-ico" aria-hidden="true">${NAV_ICON[v]||'•'}</span>${esc(label)}</button>`).join('');
+  document.querySelectorAll('#main-nav button').forEach(b=>b.onclick=()=>showView(b.dataset.view));
+}
+async function showView(view){
+  state.view=view; renderNav(); showError('');
+  const titles={dashboard:'Tableau de bord',dossier:'Mon dossier',conges:'Mes congés',documents:'Mes demandes administratives',
+    validation:'Demandes à traiter',personnel:'Personnel',structures:'Structures',comptes:'Comptes et rôles',
+    parametres:'Paramètres',audit:'Journal d’audit',notifications:'Notifications',compte:'Mon compte'};
+  $('#view-title').textContent=titles[view]||view;
+  const c=$('#view-content'); c.innerHTML='<p class="muted">Chargement…</p>';
+  try{ await VIEWS[view](c); }catch(e){ showError(e); c.innerHTML=''; }
+}
+
+const VIEWS = {
+  async dashboard(c){
+    const b=state.boot, s=b.stats||{};
+    let cards='';
+    const card=(num,label)=>`<div class="card"><div class="num">${esc(num)}</div><div class="card-label">${esc(label)}</div></div>`;
+    if(b.myBalance) cards+=card(b.myBalance.remaining,'jours de congé restants ('+b.myBalance.year+')')
+      +card(b.myBalance.available,'jours disponibles (demandes en cours déduites)')+card(b.myBalance.used,'jours déjà pris');
+    if(s.employees!==undefined) cards+=card(s.employees,'employés actifs')+card(s.structures,'structures')
+      +card(s.leavePendingRh,'congés en attente du service RH')+card(s.adminPending,'demandes administratives à traiter');
+    if(s.team!==undefined) cards+=card(s.team,'employés dans ma structure')+card(s.leavePendingManager,'congés en attente de ma validation');
+    const quick=[];
+    if(b.myEmployee) quick.push(['conges','Nouvelle demande de congé'],['documents','Demander un document']);
+    if(['responsable','rh'].includes(b.user.role)) quick.push(['validation','Demandes à traiter']);
+    if(['rh','administrateur'].includes(b.user.role)) quick.push(['personnel','Dossiers du personnel']);
+    if(b.user.role==='administrateur') quick.push(['comptes','Comptes et rôles'],['structures','Structures']);
+    c.innerHTML=`<div class="hero-panel"><h3>Bienvenue, ${esc(b.user.displayName)}</h3>
+      <p>Application de gestion du personnel — IEPP, Groupe 15 · réalisée par Wassin Tahi.
+      Circuit de validation : employé → service RH (avec étape responsable si un responsable est désigné dans la structure).
+      Le solde de congé n’est diminué qu’après la validation du service RH.</p>
+      <div class="quick-actions">${quick.map(([v,l])=>`<button class="btn" data-quick="${v}">${esc(l)}</button>`).join('')}</div>
+      <p class="muted">${esc(b.notice)}</p></div>
+      <div class="cards">${cards||'<div class="card">Bienvenue.</div>'}</div>`;
+    c.querySelectorAll('[data-quick]').forEach(btn=>btn.onclick=()=>showView(btn.dataset.quick));
+  },
+  async dossier(c){
+    const e=state.boot.myEmployee, bal=state.boot.myBalance;
+    if(!e){ c.innerHTML='<div class="panel">Aucun dossier employé lié à ce compte.</div>'; return; }
+    const {assignments}=await api('/api/employees/'+e.id);
+    c.innerHTML=`<div class="grid2"><div class="panel"><h3>${esc(e.prenom)} ${esc(e.nom)}</h3>
+      <dl class="kv"><dt>Matricule</dt><dd>${esc(e.matricule)}</dd><dt>Poste</dt><dd>${esc(e.poste||'—')}</dd>
+      <dt>Grade</dt><dd>${esc(e.grade||'—')}</dd><dt>Structure</dt><dd>${esc(e.structure_name)}</dd>
+      <dt>Recrutement</dt><dd>${fmtDate(e.date_recrutement)}</dd><dt>Téléphone</dt><dd>${esc(e.telephone||'—')}</dd>
+      <dt>E-mail</dt><dd>${esc(e.email||'—')}</dd></dl></div>
+      <div class="panel"><h3>Solde de congé ${bal.year}</h3><dl class="kv">
+      <dt>Jours acquis</dt><dd>${bal.acquired}</dd><dt>Jours pris</dt><dd>${bal.used}</dd>
+      <dt>En cours de validation</dt><dd>${bal.pending}</dd><dt>Restants</dt><dd><strong>${bal.remaining}</strong></dd>
+      <dt>Disponibles</dt><dd><strong>${bal.available}</strong></dd></dl></div></div>
+      <div class="panel"><h3>Historique des affectations</h3>${table(['Structure','Poste','Début','Fin'],
+        assignments.map(a=>[esc(a.structure_name),esc(a.poste||'—'),fmtDate(a.date_debut),a.date_fin?fmtDate(a.date_fin):'En cours']))}</div>`;
+  },
+  async conges(c){
+    const {requests}=await api('/api/leave-requests');
+    const mine=requests.filter(r=>r.employee_id===state.boot.myEmployee?.id);
+    c.innerHTML=`<div class="toolbar"><button class="btn primary" id="new-leave">Nouvelle demande de congé</button>
+      <span class="muted">Jours ouvrables : vendredi et samedi exclus (à confirmer avec l’IEPP).</span></div>
+      <div class="panel">${table(['Référence','Type','Période','Jours','Motif','État',''],
+        mine.map(r=>[esc(r.reference),esc(r.type_label),fmtDate(r.start_date)+' → '+fmtDate(r.end_date),r.working_days,
+          esc(r.motif)+(r.refusal_motif?`<br><span class="error">Refus : ${esc(r.refusal_motif)}</span>`:''),
+          pill(LEAVE_STATUS,r.status),
+          ['en_attente_responsable','en_attente_rh'].includes(r.status)?`<button class="btn small danger" data-cancel="${r.id}">Annuler</button>`:'']))}</div>`;
+    $('#new-leave').onclick=()=>{
+      openModal('Nouvelle demande de congé',`<form id="leave-form">
+        <label>Type de congé<select name="typeId" required>${state.boot.leaveTypes.map(t=>`<option value="${t.id}">${esc(t.label)}${t.deducts_balance?'':' (sans déduction du solde)'}</option>`).join('')}</select></label>
+        <div class="form-grid"><label>Date de début<input type="date" name="startDate" required></label>
+        <label>Date de fin<input type="date" name="endDate" required></label></div>
+        <label>Motif<textarea name="motif" required maxlength="500"></textarea></label>
+        <p class="error" id="form-error"></p><button class="btn primary big">Envoyer la demande</button></form>`);
+      $('#leave-form').onsubmit=async(ev)=>{ ev.preventDefault();
+        const f=new FormData(ev.target);
+        try{ await api('/api/leave-requests',{method:'POST',body:{typeId:Number(f.get('typeId')),
+          startDate:f.get('startDate'),endDate:f.get('endDate'),motif:f.get('motif')}});
+          closeModal(); await loadBootstrap(); showView('conges'); showSuccess('Demande de congé envoyée.');
+        }catch(e){ $('#form-error').textContent=e.message; } };
+    };
+    c.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=async()=>{
+      await act(()=>api(`/api/leave-requests/${b.dataset.cancel}/cancel`,{method:'POST',body:{}}),'Demande annulée.');
+      await loadBootstrap(); showView('conges'); });
+  },
+  async documents(c){
+    const {requests}=await api('/api/admin-requests');
+    const mine=requests.filter(r=>r.employee_id===state.boot.myEmployee?.id);
+    c.innerHTML=`<div class="toolbar"><button class="btn primary" id="new-doc">Nouvelle demande de document</button></div>
+      <div class="panel">${table(['Référence','Document','Motif','État','Déposée le',''],
+        mine.map(r=>[esc(r.reference),esc(r.document_label),
+          esc(r.motif||'—')+(r.refusal_motif?`<br><span class="error">Refus : ${esc(r.refusal_motif)}</span>`:''),
+          pill(ADMIN_STATUS,r.status),fmtDate(r.created_at),
+          r.status==='en_attente'?`<button class="btn small danger" data-cancel="${r.id}">Annuler</button>`:'']))}</div>`;
+    $('#new-doc').onclick=()=>{
+      openModal('Demande administrative',`<form id="doc-form">
+        <label>Document<select name="documentTypeId" required>${state.boot.documentTypes.map(t=>`<option value="${t.id}">${esc(t.label)}</option>`).join('')}</select></label>
+        <label>Motif / précision<textarea name="motif" maxlength="500"></textarea></label>
+        <p class="error" id="form-error"></p><button class="btn primary big">Envoyer au service RH</button></form>`);
+      $('#doc-form').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+        try{ await api('/api/admin-requests',{method:'POST',body:{documentTypeId:Number(f.get('documentTypeId')),motif:f.get('motif')}});
+          closeModal(); showView('documents'); showSuccess('Demande envoyée au service RH.');
+        }catch(e){ $('#form-error').textContent=e.message; } };
+    };
+    c.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=async()=>{
+      await act(()=>api(`/api/admin-requests/${b.dataset.cancel}/cancel`,{method:'POST',body:{}}),'Demande annulée.');
+      showView('documents'); });
+  },
+  async validation(c){
+    const role=state.user.role;
+    const [{requests:leaves},{requests:docs}]=await Promise.all([api('/api/leave-requests'),api('/api/admin-requests')]);
+    const stage=role==='responsable'?'en_attente_responsable':'en_attente_rh';
+    const pending=leaves.filter(r=>r.status===stage && r.employee_id!==state.boot.myEmployee?.id);
+    let html=`<div class="panel"><h3>Congés en attente de ${role==='responsable'?'ma validation':'la validation finale RH'}</h3>
+      ${table(['Référence','Employé','Structure','Type','Période','Jours','Motif','Décision'],
+      pending.map(r=>[esc(r.reference),esc(r.prenom+' '+r.nom)+' ('+esc(r.matricule)+')',esc(r.structure_name),esc(r.type_label),
+        fmtDate(r.start_date)+' → '+fmtDate(r.end_date),r.working_days,esc(r.motif),
+        `<button class="btn small teal" data-approve="${r.id}">Accepter</button>
+         <button class="btn small danger" data-refuse="${r.id}">Refuser</button>`]))}</div>`;
+    if(role==='rh'){
+      const todo=docs.filter(r=>['en_attente','en_cours'].includes(r.status)&&r.employee_id!==state.boot.myEmployee?.id);
+      html+=`<div class="panel"><h3>Demandes administratives à traiter</h3>
+        ${table(['Référence','Employé','Document','Motif','État','Action'],
+        todo.map(r=>[esc(r.reference),esc(r.prenom+' '+r.nom),esc(r.document_label),esc(r.motif||'—'),pill(ADMIN_STATUS,r.status),
+          `${r.status==='en_attente'?`<button class="btn small" data-doc="${r.id}:en_cours">En cours</button>`:''}
+           <button class="btn small teal" data-doc="${r.id}:traitee">Traitée</button>
+           <button class="btn small danger" data-docrefuse="${r.id}">Refuser</button>`]))}</div>`;
+    }
+    c.innerHTML=html;
+    const decide=async(id,decision,motif)=>{
+      await act(()=>api(`/api/leave-requests/${id}/decision`,{method:'POST',body:{decision,motif}}),
+        decision==='approve'?'Demande acceptée.':'Demande refusée.');
+      await loadBootstrap(); showView('validation'); };
+    c.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>decide(b.dataset.approve,'approve',''));
+    c.querySelectorAll('[data-refuse]').forEach(b=>b.onclick=()=>motifModal('Motif de refus (obligatoire)',m=>decide(b.dataset.refuse,'refuse',m)));
+    c.querySelectorAll('[data-doc]').forEach(b=>b.onclick=async()=>{
+      const [id,status]=b.dataset.doc.split(':');
+      await act(()=>api(`/api/admin-requests/${id}/process`,{method:'POST',body:{status}}),'Demande mise à jour.');
+      await loadBootstrap(); showView('validation'); });
+    c.querySelectorAll('[data-docrefuse]').forEach(b=>b.onclick=()=>motifModal('Motif de refus (obligatoire)',async m=>{
+      await act(()=>api(`/api/admin-requests/${b.dataset.docrefuse}/process`,{method:'POST',body:{status:'refusee',motif:m}}),'Demande refusée.');
+      await loadBootstrap(); showView('validation'); }));
+  },
+  async personnel(c){
+    const canEdit=['rh','administrateur'].includes(state.user.role);
+    c.innerHTML=`<div class="toolbar"><label>Recherche<input id="emp-q" placeholder="Nom, matricule, poste…"></label>
+      <label>Structure<select id="emp-structure"><option value="">Toutes</option>
+      ${state.boot.structures.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+      ${canEdit?'<button class="btn primary" id="new-emp">Nouvel employé</button>':''}</div>
+      <div class="panel" id="emp-list"></div>`;
+    const load=async()=>{
+      const q=encodeURIComponent($('#emp-q').value), st=$('#emp-structure').value;
+      const {employees}=await api(`/api/employees?q=${q}${st?'&structureId='+st:''}`);
+      $('#emp-list').innerHTML=table(['Matricule','Nom','Poste','Grade','Structure','État',''],
+        employees.map(e=>[esc(e.matricule),esc(e.prenom+' '+e.nom),esc(e.poste||'—'),esc(e.grade||'—'),esc(e.structure_name),
+          e.active?'<span class="pill ok">Actif</span>':'<span class="pill bad">Inactif</span>',
+          `<button class="btn small" data-view-emp="${e.id}">Dossier</button>${canEdit?` <button class="btn small" data-edit-emp="${e.id}">Modifier</button>`:''}`]));
+      c.querySelectorAll('[data-view-emp]').forEach(b=>b.onclick=()=>employeeModal(Number(b.dataset.viewEmp),false));
+      c.querySelectorAll('[data-edit-emp]').forEach(b=>b.onclick=()=>employeeModal(Number(b.dataset.editEmp),true));
+    };
+    $('#emp-q').oninput=load; $('#emp-structure').onchange=load;
+    if(canEdit) $('#new-emp').onclick=()=>employeeModal(null,true);
+    await load();
+  },
+  async structures(c){
+    const {structures}=await api('/api/structures');
+    c.innerHTML=`<div class="toolbar"><button class="btn primary" id="new-structure">Nouvelle structure</button></div>
+      <div class="panel">${table(['Nom','Description','État',''],structures.map(s=>[esc(s.name),esc(s.description||'—'),
+        s.active?'<span class="pill ok">Active</span>':'<span class="pill bad">Inactive</span>',
+        `<button class="btn small" data-edit="${s.id}">Modifier</button>`]))}</div>`;
+    const form=(s)=>{ openModal(s?'Modifier la structure':'Nouvelle structure',`<form id="st-form">
+      <label>Nom<input name="name" required value="${esc(s?.name||'')}"></label>
+      <label>Description<textarea name="description">${esc(s?.description||'')}</textarea></label>
+      ${s?`<label><input type="checkbox" name="active" ${s.active?'checked':''} style="width:auto"> Structure active</label>`:''}
+      <p class="error" id="form-error"></p><button class="btn primary big">Enregistrer</button></form>`);
+      $('#st-form').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+        try{ await api(s?'/api/structures/'+s.id:'/api/structures',{method:s?'PUT':'POST',
+          body:{name:f.get('name'),description:f.get('description'),active:s?!!f.get('active'):true}});
+          closeModal(); await loadBootstrap(); showView('structures'); showSuccess('Structure enregistrée.');
+        }catch(e){ $('#form-error').textContent=e.message; } }; };
+    $('#new-structure').onclick=()=>form(null);
+    c.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>form(structures.find(s=>s.id==b.dataset.edit)));
+  },
+  async comptes(c){
+    const [{users},{employees}]=await Promise.all([api('/api/users'),api('/api/employees')]);
+    c.innerHTML=`<div class="toolbar"><button class="btn primary" id="new-user">Nouveau compte</button></div>
+      <div class="panel">${table(['Nom','Identifiant','Rôle','Employé lié','État',''],users.map(u=>[
+        esc(u.display_name),esc(u.identifiant||u.email),esc(ROLE_LABEL[u.role]||u.role),
+        u.employee_id?esc(u.prenom+' '+u.nom+' ('+u.matricule+')'):'—',
+        (u.active?'<span class="pill ok">Actif</span>':'<span class="pill bad">Inactif</span>')
+          +(u.must_change_password?' <span class="pill warn">Mot de passe initial à changer</span>':''),
+        `<button class="btn small" data-edit-user="${u.id}">Modifier</button>`]))}</div>`;
+    $('#new-user').onclick=()=>{ openModal('Nouveau compte',`<form id="user-form">
+      <label>Nom affiché<input name="displayName" required></label>
+      <label>Identifiant<input type="text" name="identifiant" required autocapitalize="none" spellcheck="false" placeholder="ex. employe11"></label>
+      <label>Rôle<select name="role">${Object.entries(ROLE_LABEL).map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></label>
+      <label>Dossier employé lié<select name="employeeId"><option value="">Aucun (administrateur uniquement)</option>
+        ${employees.map(e=>`<option value="${e.id}">${esc(e.prenom+' '+e.nom+' ('+e.matricule+')')}</option>`).join('')}</select></label>
+      <label>Mot de passe initial (12 caractères minimum)<input type="password" name="password" required minlength="12"></label>
+      <p class="muted small">À remettre en main propre : le titulaire devra le changer dès sa première connexion.</p>
+      <p class="error" id="form-error"></p><button class="btn primary big">Créer le compte</button></form>`);
+      $('#user-form').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+        try{ await api('/api/users',{method:'POST',body:{displayName:f.get('displayName'),identifiant:f.get('identifiant'),
+          role:f.get('role'),employeeId:f.get('employeeId')?Number(f.get('employeeId')):null,password:f.get('password')}});
+          closeModal(); showView('comptes'); showSuccess('Compte créé.');
+        }catch(e){ $('#form-error').textContent=e.message; } }; };
+    c.querySelectorAll('[data-edit-user]').forEach(b=>b.onclick=()=>{
+      const u=users.find(x=>x.id==b.dataset.editUser);
+      openModal('Modifier le compte',`<form id="user-edit">
+        <label>Nom affiché<input name="displayName" value="${esc(u.display_name)}" required></label>
+        <label>Rôle<select name="role">${Object.entries(ROLE_LABEL).map(([v,l])=>`<option value="${v}" ${u.role===v?'selected':''}>${l}</option>`).join('')}</select></label>
+        <label><input type="checkbox" name="active" ${u.active?'checked':''} style="width:auto"> Compte actif</label>
+        <label>Nouveau mot de passe (optionnel, 12 min.)<input type="password" name="newPassword" minlength="12"></label>
+        <p class="error" id="form-error"></p><button class="btn primary big">Enregistrer</button></form>`);
+      $('#user-edit').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+        try{ await api('/api/users/'+u.id,{method:'PUT',body:{displayName:f.get('displayName'),role:f.get('role'),
+          active:!!f.get('active'),newPassword:f.get('newPassword')||undefined}});
+          closeModal(); showView('comptes'); showSuccess('Compte mis à jour.');
+        }catch(e){ $('#form-error').textContent=e.message; } }; });
+  },
+  async parametres(c){
+    c.innerHTML=`<div class="grid2">
+      <div class="panel"><h3>Paramètres généraux</h3><form id="settings-form">
+        <label>Jours de congé annuel par défaut<input type="number" name="annualLeaveDays" min="0" max="366"
+          value="${state.boot.settings.annualLeaveDays}" required></label>
+        <p class="muted">Appliqué aux nouveaux soldes annuels. À confirmer avec l’IEPP.</p>
+        <button class="btn primary">Enregistrer</button></form></div>
+      <div class="panel"><h3>Types de congé</h3><ul>${state.boot.leaveTypes.map(t=>`<li>${esc(t.label)}${t.deducts_balance?'':' (sans déduction)'}</li>`).join('')}</ul>
+        <form id="lt-form"><label>Nouveau type<input name="label" required></label>
+        <label><input type="checkbox" name="deducts" checked style="width:auto"> Déduit du solde</label>
+        <button class="btn">Ajouter</button></form></div>
+      <div class="panel"><h3>Types de documents</h3><ul>${state.boot.documentTypes.map(t=>`<li>${esc(t.label)}</li>`).join('')}</ul>
+        <form id="dt-form"><label>Nouveau document<input name="label" required></label>
+        <button class="btn">Ajouter</button></form></div></div>`;
+    $('#settings-form').onsubmit=async(ev)=>{ ev.preventDefault();
+      await act(()=>api('/api/settings',{method:'PUT',body:{annualLeaveDays:Number(new FormData(ev.target).get('annualLeaveDays'))}}),'Paramètres enregistrés.');
+      await loadBootstrap(); };
+    $('#lt-form').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+      await act(()=>api('/api/leave-types',{method:'POST',body:{label:f.get('label'),deductsBalance:!!f.get('deducts')}}),'Type ajouté.');
+      await loadBootstrap(); showView('parametres'); };
+    $('#dt-form').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+      await act(()=>api('/api/document-types',{method:'POST',body:{label:f.get('label')}}),'Document ajouté.');
+      await loadBootstrap(); showView('parametres'); };
+  },
+  async audit(c){
+    const {entries}=await api('/api/audit');
+    c.innerHTML=`<div class="panel">${table(['Date','Auteur','Action','Élément','Détails'],
+      entries.map(a=>[new Date(a.created_at).toLocaleString('fr-DZ'),esc(a.actor_label),esc(a.action),
+        esc(a.entity_type)+(a.entity_id?' #'+a.entity_id:''),esc(a.details||'—')]))}</div>`;
+  },
+  async notifications(c){
+    const {notifications}=await api('/api/notifications');
+    c.innerHTML=`<div class="toolbar"><button class="btn" id="read-all">Tout marquer comme lu</button></div>
+      <div class="panel">${table(['Date','Message','État'],notifications.map(n=>[
+        new Date(n.created_at).toLocaleString('fr-DZ'),esc(n.message),
+        n.is_read?'Lue':'<span class="pill warn">Non lue</span>']))}</div>`;
+    $('#read-all').onclick=async()=>{ await act(()=>api('/api/notifications/read-all',{method:'POST',body:{}}));
+      await loadBootstrap(); showView('notifications'); };
+  },
+  async compte(c){
+    c.innerHTML=`<div class="panel" style="max-width:520px"><h3>Changer mon mot de passe</h3>
+      <form id="pw-form"><label>Mot de passe actuel<input type="password" name="current" required autocomplete="current-password"></label>
+      <label>Nouveau mot de passe (12 caractères minimum)<input type="password" name="next" required minlength="12" autocomplete="new-password"></label>
+      <p class="error" id="form-error"></p><button class="btn primary">Changer le mot de passe</button></form></div>`;
+    $('#pw-form').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+      try{ await api('/api/auth/change-password',{method:'POST',body:{currentPassword:f.get('current'),newPassword:f.get('next')}});
+        ev.target.reset(); showSuccess('Mot de passe changé.');
+      }catch(e){ $('#form-error').textContent=e.message; } };
+  }
+};
+function table(headers, rows){
+  if(!rows.length) return '<p class="muted">Aucun élément.</p>';
+  return `<table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r=>`<tr>${r.map(cell=>`<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+function motifModal(title, onSubmit){
+  openModal(title,`<form id="motif-form"><label>Motif<textarea name="motif" required maxlength="500"></textarea></label>
+    <p class="error" id="form-error"></p><button class="btn danger big">Confirmer le refus</button></form>`);
+  $('#motif-form').onsubmit=async(ev)=>{ ev.preventDefault();
+    const motif=new FormData(ev.target).get('motif');
+    if(!String(motif).trim()){ $('#form-error').textContent='Le motif est obligatoire.'; return; }
+    closeModal(); await onSubmit(motif); };
+}
+async function employeeModal(id, editable){
+  let emp=null, balance=null, assignments=[];
+  if(id){ const d=await api('/api/employees/'+id); emp=d.employee; balance=d.balance; assignments=d.assignments; }
+  const ro=editable?'':'disabled';
+  openModal(emp?`Dossier — ${emp.prenom} ${emp.nom}`:'Nouvel employé',`<form id="emp-form">
+    <div class="form-grid">
+    <label>Matricule<input name="matricule" required ${emp?'disabled':''} value="${esc(emp?.matricule||'')}"></label>
+    <label>Structure<select name="structureId" required ${ro}>${state.boot.structures.map(s=>
+      `<option value="${s.id}" ${emp?.structure_id===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
+    <label>Nom<input name="nom" required ${ro} value="${esc(emp?.nom||'')}"></label>
+    <label>Prénom<input name="prenom" required ${ro} value="${esc(emp?.prenom||'')}"></label>
+    <label>Date de naissance<input type="date" name="dateNaissance" ${ro} value="${esc(emp?.date_naissance||'')}"></label>
+    <label>Date de recrutement<input type="date" name="dateRecrutement" ${ro} value="${esc(emp?.date_recrutement||'')}"></label>
+    <label>Poste<input name="poste" ${ro} value="${esc(emp?.poste||'')}"></label>
+    <label>Grade<input name="grade" ${ro} value="${esc(emp?.grade||'')}"></label>
+    <label>Téléphone<input name="telephone" ${ro} value="${esc(emp?.telephone||'')}"></label>
+    <label>E-mail<input type="email" name="email" ${ro} value="${esc(emp?.email||'')}"></label>
+    ${editable&&emp?`<label><input type="checkbox" name="active" ${emp.active?'checked':''} style="width:auto"> Dossier actif</label>`:''}
+    </div>
+    ${balance?`<p><strong>Solde ${balance.year} :</strong> ${balance.acquired} acquis, ${balance.used} pris, ${balance.remaining} restants, ${balance.available} disponibles.</p>`:''}
+    ${assignments.length?`<h4>Affectations</h4>${table(['Structure','Poste','Début','Fin'],
+      assignments.map(a=>[esc(a.structure_name),esc(a.poste||'—'),fmtDate(a.date_debut),a.date_fin?fmtDate(a.date_fin):'En cours']))}`:''}
+    <p class="error" id="form-error"></p>
+    ${editable?'<button class="btn primary big">Enregistrer</button>':''}</form>
+    ${editable&&emp?`<hr><form id="balance-form"><label>Ajuster les jours acquis (${balance.year})
+      <input type="number" name="acquired" min="0" max="366" value="${balance.acquired}" required></label>
+      <button class="btn">Mettre à jour le solde</button></form>`:''}`);
+  if(editable){
+    $('#emp-form').onsubmit=async(ev)=>{ ev.preventDefault(); const f=new FormData(ev.target);
+      const body={matricule:f.get('matricule'),nom:f.get('nom'),prenom:f.get('prenom'),
+        dateNaissance:f.get('dateNaissance')||null,dateRecrutement:f.get('dateRecrutement')||null,
+        poste:f.get('poste'),grade:f.get('grade'),telephone:f.get('telephone'),email:f.get('email'),
+        structureId:Number(f.get('structureId')),active:emp?!!f.get('active'):true};
+      try{ await api(emp?'/api/employees/'+emp.id:'/api/employees',{method:emp?'PUT':'POST',body});
+        closeModal(); showView('personnel'); showSuccess('Dossier enregistré.');
+      }catch(e){ $('#form-error').textContent=e.message; } };
+    if(emp) $('#balance-form').onsubmit=async(ev)=>{ ev.preventDefault();
+      try{ await api(`/api/employees/${emp.id}/balance`,{method:'POST',
+        body:{year:balance.year,acquired:Number(new FormData(ev.target).get('acquired'))}});
+        closeModal(); showSuccess('Solde mis à jour.');
+      }catch(e){ showError(e); } };
+  }
+}
+
+$('#toggle-password').onclick=()=>{
+  const input=$('#login-password'), show=input.type==='password';
+  input.type=show?'text':'password';
+  $('#toggle-password').textContent=show?'Masquer':'Afficher';
+  $('#toggle-password').setAttribute('aria-label',show?'Masquer le mot de passe':'Afficher le mot de passe');
+  input.focus();
+};
+$('#login-form').onsubmit=async(ev)=>{
+  ev.preventDefault(); $('#login-error').textContent='';
+  const identifiant=$('#login-identifiant').value.trim(), password=$('#login-password').value;
+  if(!identifiant||!password){ $('#login-error').textContent='Entrez votre identifiant et votre mot de passe.'; return; }
+  const submit=$('#login-submit'); submit.disabled=true; submit.textContent='Connexion en cours…';
+  try{
+    const d=await api('/api/auth/login',{method:'POST',body:{identifiant,password}});
+    state.csrf=d.csrfToken; state.user=d.user;
+    $('#login-password').value='';
+    if(d.mustChangePassword){ showChangePassword(password); return; }
+    await loadBootstrap(); showView('dashboard');
+  }catch(e){ $('#login-error').textContent=e.message; }
+  finally{ submit.disabled=false; submit.textContent='Se connecter'; }
+};
+function showChangePassword(currentPassword=''){
+  $('#login-view').hidden=true; $('#app-view').hidden=true; $('#change-password-view').hidden=false;
+  $('#cp-error').textContent=''; $('#cp-current').value=currentPassword;
+  $('#cp-next').value=''; $('#cp-confirm').value='';
+  (currentPassword?$('#cp-next'):$('#cp-current')).focus();
+}
+$('#change-password-form').onsubmit=async(ev)=>{
+  ev.preventDefault(); $('#cp-error').textContent='';
+  const current=$('#cp-current').value, next=$('#cp-next').value, confirm=$('#cp-confirm').value;
+  if(next.length<12){ $('#cp-error').textContent='Le nouveau mot de passe doit contenir au moins 12 caractères.'; return; }
+  if(next!==confirm){ $('#cp-error').textContent='La confirmation ne correspond pas au nouveau mot de passe.'; return; }
+  const submit=$('#cp-submit'); submit.disabled=true;
+  try{
+    await api('/api/auth/change-password',{method:'POST',body:{currentPassword:current,newPassword:next}});
+    $('#cp-current').value=''; $('#cp-next').value=''; $('#cp-confirm').value='';
+    await loadBootstrap(); showView('dashboard'); showSuccess('Mot de passe changé. Bienvenue !');
+  }catch(e){ $('#cp-error').textContent=e.message; }
+  finally{ submit.disabled=false; }
+};
+async function doLogout(){
+  try{ await api('/api/auth/logout',{method:'POST',body:{}}); }catch{}
+  state={user:null,csrf:null,boot:null,view:'dashboard'};
+  $('#app-view').hidden=true; $('#change-password-view').hidden=true; $('#login-view').hidden=false;
+}
+$('#cp-logout').onclick=doLogout;
+$('#logout-btn').onclick=doLogout;
+$('#notif-btn').onclick=()=>showView('notifications');
+
+(async()=>{
+  try{
+    const me=await api('/api/auth/me');
+    state.csrf=me.csrfToken; state.user=me.user;
+    if(me.mustChangePassword){ showChangePassword(); return; }
+    await loadBootstrap(); showView('dashboard');
+  }catch{ $('#login-view').hidden=false; $('#app-view').hidden=true; $('#change-password-view').hidden=true; }
+})();

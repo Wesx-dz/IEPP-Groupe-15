@@ -1,0 +1,29 @@
+{
+  // Gestion du Personnel — IEPP Groupe 15 — Cloudflare Worker + assets + D1 (plan gratuit).
+  // 1) Créer la base D1 "gestion-personnel-db" dans Cloudflare (Workers & Pages -> D1).
+  // 2) Remplacer database_id ci-dessous par l'ID affiché sur la page de la base.
+  // 3) Définir le secret ADMIN_PASSWORD (12 caractères minimum) dans le tableau
+  //    de bord Cloudflare — JAMAIS dans ce fichier ni dans GitHub.
+  "name": "gestion-personnel-iepp-groupe-15",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-01-01",
+  "workers_dev": true,
+  "keep_vars": true,
+  "vars": {
+    "ADMIN_IDENTIFIANT": "prof"
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gestion-personnel-db",
+      "database_id": "REMPLACE_PAR_TON_DATABASE_ID"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

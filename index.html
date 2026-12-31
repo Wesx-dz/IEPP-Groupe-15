@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestion du Personnel — IEPP Groupe 15</title>
+<meta name="description" content="Application de gestion du personnel — IEPP, Groupe 15 (Algérie Poste) ">
+<link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+<div class="production-banner" role="note">Gestion du Personnel — IEPP Groupe 15 · Version de production</div>
+
+<section id="login-view" class="login-wrap" hidden>
+  <div class="login-shell">
+    <div class="login-hero" aria-hidden="true">
+      <div class="brand-mark"><span></span></div>
+      <p class="hero-eyebrow">IEPP · Groupe 15</p>
+      <h2>Gestion du Personnel</h2>
+      <p class="hero-ar" lang="ar" dir="rtl">تسيير الموظفين</p>
+      <ul class="hero-features">
+        <li>Dossiers du personnel centralisés</li>
+        <li>Congés : solde contrôlé, validation par le service RH</li>
+        <li>Demandes administratives suivies en temps réel</li>
+        <li>Notifications et journal d’audit</li>
+      </ul>
+      <p class="hero-foot">Application de gestion du personnel — IEPP, Groupe 15 (Algérie Poste) </p>
+    </div>
+    <div class="login-card">
+      <h1>Gestion du Personnel — IEPP Groupe 15 (Algérie Poste) </h1>
+      <p class="subtitle">Application de gestion du personnel — IEPP, Groupe 15 (Algérie Poste) </p>
+      <p class="muted small">Version de production</p>
+      <p class="muted">Entrez votre identifiant et votre mot de passe pour continuer.</p>
+      <form id="login-form" novalidate>
+        <label for="login-identifiant">Identifiant</label>
+        <input type="text" id="login-identifiant" name="identifiant" required autocomplete="username"
+               autocapitalize="none" spellcheck="false" placeholder="Votre identifiant">
+        <label for="login-password">Mot de passe</label>
+        <div class="password-field">
+          <input type="password" id="login-password" name="password" required autocomplete="current-password"
+                 placeholder="Votre mot de passe">
+          <button type="button" class="btn ghost small" id="toggle-password" aria-label="Afficher le mot de passe">Afficher</button>
+        </div>
+        <p class="error" id="login-error" role="alert"></p>
+        <button class="btn primary big" type="submit" id="login-submit">Se connecter</button>
+      </form>
+      <p class="muted small">Accès réservé aux comptes créés par l’administrateur.</p>
+    </div>
+  </div>
+</section>
+
+<section id="change-password-view" class="login-wrap" hidden>
+  <div class="login-shell" style="grid-template-columns:1fr;width:min(560px,100%)">
+    <div class="login-card">
+      <h1>Changez votre mot de passe</h1>
+      <p class="subtitle">Gestion du Personnel — IEPP Groupe 15 (Algérie Poste) </p>
+      <p class="muted">C’est votre première connexion avec un mot de passe initial.
+        Choisissez maintenant votre mot de passe personnel (12 caractères minimum).
+        L’accès à l’application reste bloqué tant que ce changement n’est pas fait.</p>
+      <form id="change-password-form" novalidate>
+        <label for="cp-current">Mot de passe initial</label>
+        <input type="password" id="cp-current" required autocomplete="current-password">
+        <label for="cp-next">Nouveau mot de passe (12 caractères minimum)</label>
+        <input type="password" id="cp-next" required minlength="12" autocomplete="new-password">
+        <label for="cp-confirm">Confirmez le nouveau mot de passe</label>
+        <input type="password" id="cp-confirm" required minlength="12" autocomplete="new-password">
+        <p class="error" id="cp-error" role="alert"></p>
+        <button class="btn primary big" type="submit" id="cp-submit">Changer mon mot de passe</button>
+      </form>
+      <button class="btn ghost" id="cp-logout" type="button">Se déconnecter</button>
+    </div>
+  </div>
+</section>
+
+<div id="app-view" class="shell" hidden>
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark small" aria-hidden="true"><span></span></div>
+      <div><strong>Gestion du Personnel — IEPP Groupe 15 (Algérie Poste) </strong><small>IEPP, Groupe 15 (Algérie Poste) </small></div></div>
+    <nav id="main-nav" aria-label="Navigation principale"></nav>
+    <div class="side-user">
+      <strong id="side-name"></strong><small id="side-role"></small>
+      <button class="btn ghost" id="logout-btn">Se déconnecter</button>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <p class="topbar-eyebrow">IEPP · Groupe 15 (Algérie Poste) </p>
+        <h2 id="view-title">Tableau de bord</h2>
+      </div>
+      <button class="btn ghost" id="notif-btn" aria-label="Notifications">Notifications <span class="badge" id="notif-badge" hidden></span></button>
+    </header>
+    <p class="error" id="app-error" role="alert"></p>
+    <p class="success" id="app-success" role="status"></p>
+    <section id="view-content"></section>
+  </main>
+</div>
+
+<div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal-card">
+    <div class="modal-head"><h3 id="modal-title"></h3><button class="btn ghost" id="modal-close" aria-label="Fermer">✕</button></div>
+    <div id="modal-body"></div>
+  </div>
+</div>
+<script src="/js/app.js"></script>
+</body>
+</html>
