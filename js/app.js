@@ -21,12 +21,30 @@ async function api(path, opts={}) {
   if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
   return data;
 }
-function showError(e){ $('#app-error').textContent = e?.message || String(e||''); }
-function showSuccess(m){ $('#app-success').textContent=m||''; setTimeout(()=>{ if($('#app-success').textContent===m) $('#app-success').textContent=''; },5000); }
+const REDUCED_MOTION = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function restartAnim(el, cls){ if(!el) return; el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
+function animateCounters(root){
+  (root||document).querySelectorAll('.num[data-count]').forEach(el=>{
+    const target=Number(el.dataset.count);
+    if(!Number.isFinite(target)) return;
+    if(REDUCED_MOTION){ el.textContent=target; return; }
+    const start=performance.now(), dur=850;
+    const tick=(now)=>{ const t=Math.min(1,(now-start)/dur), eased=1-Math.pow(1-t,3);
+      el.textContent=Math.round(target*eased); if(t<1) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  });
+}
+function showError(e){ const el=$('#app-error'); el.textContent = e?.message || String(e||''); if(el.textContent) restartAnim(el,'toast-pop'); }
+function showSuccess(m){ const el=$('#app-success'); el.textContent=m||''; if(m) restartAnim(el,'toast-pop');
+  setTimeout(()=>{ if(el.textContent===m) el.textContent=''; },5000); }
 async function act(fn, successMsg){ showError(''); try{ const r=await fn(); if(successMsg) showSuccess(successMsg); return r; }catch(e){ showError(e); throw e; } }
 
-function openModal(title, html){ $('#modal-title').textContent=title; $('#modal-body').innerHTML=html; $('#modal').hidden=false; }
-function closeModal(){ $('#modal').hidden=true; $('#modal-body').innerHTML=''; }
+function openModal(title, html){ $('#modal-title').textContent=title; $('#modal-body').innerHTML=html;
+  const m=$('#modal'); m.classList.remove('closing'); m.hidden=false; }
+function closeModal(){ const m=$('#modal'); if(m.hidden) return;
+  if(REDUCED_MOTION){ m.hidden=true; $('#modal-body').innerHTML=''; return; }
+  m.classList.add('closing');
+  setTimeout(()=>{ m.hidden=true; m.classList.remove('closing'); $('#modal-body').innerHTML=''; },180); }
 $('#modal-close').onclick=closeModal;
 $('#modal').addEventListener('click',e=>{ if(e.target.id==='modal') closeModal(); });
 
@@ -35,9 +53,11 @@ async function loadBootstrap(){
   state.boot=b; state.user=b.user; state.csrf=b.csrfToken;
   $('#login-view').hidden=true; $('#change-password-view').hidden=true; $('#app-view').hidden=false;
   $('#side-name').textContent=b.user.displayName;
+  $('#side-avatar').textContent=(b.user.displayName||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?';
   $('#side-role').textContent=(ROLE_LABEL[b.user.role]||b.user.role)+' · '+(b.user.identifiant||b.user.email||'');
   const badge=$('#notif-badge');
   badge.hidden=!b.unreadNotifications; badge.textContent=b.unreadNotifications||'';
+  if(b.unreadNotifications) restartAnim(badge,'pop');
   renderNav();
 }
 function navItems(){
@@ -53,8 +73,8 @@ function navItems(){
 const NAV_ICON={dashboard:'◆',dossier:'●',conges:'◐',documents:'▤',validation:'✓',personnel:'♟',
   structures:'▦',comptes:'⚿',parametres:'⚙',audit:'☰',notifications:'♪',compte:'◎'};
 function renderNav(){
-  $('#main-nav').innerHTML = navItems().map(([v,label]) =>
-    `<button data-view="${v}" class="${state.view===v?'active':''}"><span class="nav-ico" aria-hidden="true">${NAV_ICON[v]||'•'}</span>${esc(label)}</button>`).join('');
+  $('#main-nav').innerHTML = navItems().map(([v,label],i) =>
+    `<button data-view="${v}" style="--i:${i}" class="${state.view===v?'active':''}"><span class="nav-ico" aria-hidden="true">${NAV_ICON[v]||'•'}</span>${esc(label)}</button>`).join('');
   document.querySelectorAll('#main-nav button').forEach(b=>b.onclick=()=>showView(b.dataset.view));
 }
 async function showView(view){
@@ -63,16 +83,21 @@ async function showView(view){
     validation:'Demandes à traiter',personnel:'Personnel',structures:'Structures',comptes:'Comptes et rôles',
     parametres:'Paramètres',audit:'Journal d’audit',notifications:'Notifications',compte:'Mon compte'};
   $('#view-title').textContent=titles[view]||view;
-  const c=$('#view-content'); c.innerHTML='<p class="muted">Chargement…</p>';
-  try{ await VIEWS[view](c); }catch(e){ showError(e); c.innerHTML=''; }
+  const c=$('#view-content');
+  c.classList.remove('view-enter');
+  c.innerHTML='<div class="skeleton" aria-label="Chargement"><div class="skeleton-bar short"></div><div class="skeleton-bar wide"></div><div class="skeleton-bar mid"></div><div class="skeleton-bar"></div></div>';
+  try{ await VIEWS[view](c); restartAnim(c,'view-enter'); animateCounters(c); }
+  catch(e){ showError(e); c.innerHTML=''; }
 }
 
 const VIEWS = {
   async dashboard(c){
     const b=state.boot, s=b.stats||{};
     let cards='';
-    const card=(num,label)=>`<div class="card"><div class="num">${esc(num)}</div><div class="card-label">${esc(label)}</div></div>`;
-    if(b.myBalance) cards+=card(b.myBalance.remaining,'jours de congé restants ('+b.myBalance.year+')')
+    const card=(num,label,extra='')=>`<div class="card"><div class="num" data-count="${esc(num)}">${esc(num)}</div><div class="card-label">${esc(label)}</div>${extra}</div>`;
+    const balanceBar=b.myBalance&&b.myBalance.acquired>0
+      ? `<div class="progress" role="img" aria-label="Solde de congé restant"><div class="progress-bar" style="width:${Math.max(0,Math.min(100,Math.round(b.myBalance.remaining/b.myBalance.acquired*100)))}%"></div></div><div class="progress-label">${esc(b.myBalance.remaining)} / ${esc(b.myBalance.acquired)} jours restants</div>` : '';
+    if(b.myBalance) cards+=card(b.myBalance.remaining,'jours de congé restants ('+b.myBalance.year+')',balanceBar)
       +card(b.myBalance.available,'jours disponibles (demandes en cours déduites)')+card(b.myBalance.used,'jours déjà pris');
     if(s.employees!==undefined) cards+=card(s.employees,'employés actifs')+card(s.structures,'structures')
       +card(s.leavePendingRh,'congés en attente du service RH')+card(s.adminPending,'demandes administratives à traiter');
@@ -321,7 +346,7 @@ const VIEWS = {
   }
 };
 function table(headers, rows){
-  if(!rows.length) return '<p class="muted">Aucun élément.</p>';
+  if(!rows.length) return '<div class="empty-state"><div class="empty-ico" aria-hidden="true">◐</div><p>Aucun élément.</p></div>';
   return `<table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead>
     <tbody>${rows.map(r=>`<tr>${r.map(cell=>`<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 }
@@ -387,16 +412,21 @@ $('#toggle-password').onclick=()=>{
 $('#login-form').onsubmit=async(ev)=>{
   ev.preventDefault(); $('#login-error').textContent='';
   const identifiant=$('#login-identifiant').value.trim(), password=$('#login-password').value;
-  if(!identifiant||!password){ $('#login-error').textContent='Entrez votre identifiant et votre mot de passe.'; return; }
-  const submit=$('#login-submit'); submit.disabled=true; submit.textContent='Connexion en cours…';
+  if(!identifiant||!password){ $('#login-error').textContent='Entrez votre identifiant et votre mot de passe.';
+    restartAnim(document.querySelector('#login-view .login-shell'),'shake'); return; }
+  const submit=$('#login-submit'); submit.disabled=true; submit.classList.add('loading'); submit.textContent='Connexion en cours…';
   try{
     const d=await api('/api/auth/login',{method:'POST',body:{identifiant,password}});
     state.csrf=d.csrfToken; state.user=d.user;
     $('#login-password').value='';
     if(d.mustChangePassword){ showChangePassword(password); return; }
+    if(!REDUCED_MOTION){ document.querySelector('#login-view .login-shell').classList.add('success-exit');
+      await new Promise(r=>setTimeout(r,300)); }
     await loadBootstrap(); showView('dashboard');
-  }catch(e){ $('#login-error').textContent=e.message; }
-  finally{ submit.disabled=false; submit.textContent='Se connecter'; }
+    document.querySelector('#login-view .login-shell').classList.remove('success-exit');
+  }catch(e){ $('#login-error').textContent=e.message;
+    restartAnim(document.querySelector('#login-view .login-shell'),'shake'); }
+  finally{ submit.disabled=false; submit.classList.remove('loading'); submit.textContent='Se connecter'; }
 };
 function showChangePassword(currentPassword=''){
   $('#login-view').hidden=true; $('#app-view').hidden=true; $('#change-password-view').hidden=false;
@@ -407,15 +437,16 @@ function showChangePassword(currentPassword=''){
 $('#change-password-form').onsubmit=async(ev)=>{
   ev.preventDefault(); $('#cp-error').textContent='';
   const current=$('#cp-current').value, next=$('#cp-next').value, confirm=$('#cp-confirm').value;
-  if(next.length<12){ $('#cp-error').textContent='Le nouveau mot de passe doit contenir au moins 12 caractères.'; return; }
-  if(next!==confirm){ $('#cp-error').textContent='La confirmation ne correspond pas au nouveau mot de passe.'; return; }
-  const submit=$('#cp-submit'); submit.disabled=true;
+  const shakeCp=()=>restartAnim(document.querySelector('#change-password-view .login-shell'),'shake');
+  if(next.length<12){ $('#cp-error').textContent='Le nouveau mot de passe doit contenir au moins 12 caractères.'; shakeCp(); return; }
+  if(next!==confirm){ $('#cp-error').textContent='La confirmation ne correspond pas au nouveau mot de passe.'; shakeCp(); return; }
+  const submit=$('#cp-submit'); submit.disabled=true; submit.classList.add('loading');
   try{
     await api('/api/auth/change-password',{method:'POST',body:{currentPassword:current,newPassword:next}});
     $('#cp-current').value=''; $('#cp-next').value=''; $('#cp-confirm').value='';
     await loadBootstrap(); showView('dashboard'); showSuccess('Mot de passe changé. Bienvenue !');
-  }catch(e){ $('#cp-error').textContent=e.message; }
-  finally{ submit.disabled=false; }
+  }catch(e){ $('#cp-error').textContent=e.message; shakeCp(); }
+  finally{ submit.disabled=false; submit.classList.remove('loading'); }
 };
 async function doLogout(){
   try{ await api('/api/auth/logout',{method:'POST',body:{}}); }catch{}
