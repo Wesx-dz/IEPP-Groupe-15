@@ -20,7 +20,7 @@
     {
       "binding": "DB",
       "database_name": "gestion-personnel-db",
-      "database_id": "REMPLACE_PAR_TON_DATABASE_ID"
+      "database_id": "535997d3-fd89-4434-9353-8c663a8339b0"
     }
   ],
   "observability": {
